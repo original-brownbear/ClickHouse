@@ -15,8 +15,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
-extern const int TOO_LARGE_STRING_SIZE;
-extern const int NOT_IMPLEMENTED;
 }
 
 class Arena;
