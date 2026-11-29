@@ -195,7 +195,7 @@ struct SingleValueDataFixed
 
 private:
     template <bool is_smaller>
-    [[nodiscard]] bool isExtremal(const T & to) const
+    [[nodiscard]] bool isExtreme(const T & to) const
     {
         if (!has_value)
             return true;
@@ -214,9 +214,9 @@ private:
     }
 
     template <bool is_smaller>
-    bool setIfExtremal(const T & to)
+    bool setIfExtreme(const T & to)
     {
-        if (isExtremal<is_smaller>(to))
+        if (isExtreme<is_smaller>(to))
         {
             has_value = true;
             value = to;
@@ -377,7 +377,7 @@ private:
                 opt = findExtremeIf<T, smallest>(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
             }
             if (opt.has_value())
-                setIfExtremal<smallest>(*opt);
+                setIfExtreme<smallest>(*opt);
         }
         else
         {
@@ -387,11 +387,11 @@ private:
             if (index == row_end)
                 return;
 
-            setIfExtremal<smallest>(column, index, arena);
+            setIfExtreme<smallest>(column, index, arena);
 
             for (size_t i = index + 1; i < row_end; i++)
                 if ((!if_map || if_map[i] != 0) && (!null_map || null_map[i] == 0))
-                    setIfExtremal<smallest>(column, i, arena);
+                    setIfExtreme<smallest>(column, i, arena);
         }
     }
 };

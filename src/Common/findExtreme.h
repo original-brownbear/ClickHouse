@@ -216,9 +216,12 @@ findExtreme(const T * __restrict ptr, const UInt8 * __restrict condition_map [[m
     return std::nullopt;
 }
 
-template <typename T>
+template <typename T, bool is_min>
 requires(has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
-std::optional<T> findExtremeMin(const T * __restrict ptr, size_t start, size_t end);
+std::optional<T> findExtreme(const T * __restrict ptr, size_t start, size_t end)
+{
+    return findExtreme<T, std::conditional_t<is_min, MinComparator<T>, MaxComparator<T>>, true, false>(ptr, nullptr, start, end);
+}
 
 template <typename T, bool min>
 requires(has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
@@ -236,23 +239,7 @@ std::optional<T> findExtremeIf(const T * __restrict ptr, const UInt8 * __restric
 
 template <typename T>
 requires(has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
-std::optional<T> findExtremeMinNotNull(const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end);
-
-template <typename T>
-requires(has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
-std::optional<T> findExtremeMinIf(const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end);
-
-template <typename T>
-requires(has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
-std::optional<T> findExtremeMax(const T * __restrict ptr, size_t start, size_t end);
-
-template <typename T>
-requires(has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
 std::optional<T> findExtremeMaxNotNull(const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end);
-
-template <typename T>
-requires(has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
-std::optional<T> findExtremeMaxIf(const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end);
 
 /// Return the first index of the MIN / MAX value. For floats NaN is skipped unless all values are NaN.
 template <typename T>
@@ -264,15 +251,15 @@ requires(has_find_extreme_index_implementation<T>)
 std::optional<size_t> findExtremeMaxIndex(const T * __restrict ptr, size_t start, size_t end);
 
 #define EXTERN_INSTANTIATION_VALUE(T) \
-    extern template std::optional<T> findExtremeMin(const T * __restrict ptr, size_t start, size_t end); \
-    extern template std::optional<T> findExtremeMinNotNull( \
+    extern template std::optional<T> findExtreme<T, true>(const T * __restrict ptr, size_t start, size_t end); \
+    extern template std::optional<T> findExtremeIf<T, true>( \
         const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end); \
-    extern template std::optional<T> findExtremeMinIf( \
+    extern template std::optional<T> findExtremeIf<T, false>( \
         const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end); \
-    extern template std::optional<T> findExtremeMax(const T * __restrict ptr, size_t start, size_t end); \
-    extern template std::optional<T> findExtremeMaxNotNull( \
+    extern template std::optional<T> findExtremeNotNull<T, true>( \
         const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end); \
-    extern template std::optional<T> findExtremeMaxIf( \
+    extern template std::optional<T> findExtreme<T, false>(const T * __restrict ptr, size_t start, size_t end); \
+    extern template std::optional<T> findExtremeNotNull<T, false>( \
         const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end);
 
 #define EXTERN_INSTANTIATION(T) \

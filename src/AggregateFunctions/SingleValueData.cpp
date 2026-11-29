@@ -188,25 +188,25 @@ void SingleValueDataFixed<T>::set(const SingleValueDataFixed<T> & to, Arena *)
 template <typename T>
 bool SingleValueDataFixed<T>::setIfSmaller(const T & to)
 {
-    return setIfExtremal<true>(to);
+    return setIfExtreme<true>(to);
 }
 
 template <typename T>
 bool SingleValueDataFixed<T>::setIfGreater(const T & to)
 {
-    return setIfExtremal<false>(to);
+    return setIfExtreme<false>(to);
 }
 
 template <typename T>
 bool SingleValueDataFixed<T>::wouldSetIfSmaller(const SingleValueDataFixed<T> & to) const
 {
-    return to.has() && isExtremal<true>(to.value);
+    return to.has() && isExtreme<true>(to.value);
 }
 
 template <typename T>
 bool SingleValueDataFixed<T>::wouldSetIfGreater(const SingleValueDataFixed<T> & to) const
 {
-    return to.has() && isExtremal<false>(to.value);
+    return to.has() && isExtreme<false>(to.value);
 }
 
 template <typename T>
@@ -235,7 +235,7 @@ template <typename T>
 bool SingleValueDataFixed<T>::setIfSmaller(const IColumn & column, size_t row_num, Arena *)
 {
     T candidate = assert_cast<const ColVecType &>(column).getData()[row_num];
-    if (isExtremal<true>(candidate))
+    if (isExtreme<true>(candidate))
     {
         has_value = true;
         value = candidate;
@@ -248,7 +248,7 @@ template <typename T>
 bool SingleValueDataFixed<T>::setIfGreater(const IColumn & column, size_t row_num, Arena *)
 {
     T candidate = assert_cast<const ColVecType &>(column).getData()[row_num];
-    if (isExtremal<false>(candidate))
+    if (isExtreme<false>(candidate))
     {
         has_value = true;
         value = candidate;
@@ -266,7 +266,7 @@ void SingleValueDataFixed<T>::setSmallest(const IColumn & column, size_t row_beg
     const auto & vec = assert_cast<const ColVecType &>(column);
     if constexpr (has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
     {
-        std::optional<T> opt = findExtremeMin(vec.getData().data(), row_begin, row_end);
+        auto opt = findExtreme<T, true>(vec.getData().data(), row_begin, row_end);
         if (opt.has_value())
             setIfSmaller(*opt);
     }
@@ -286,7 +286,7 @@ void SingleValueDataFixed<T>::setGreatest(const IColumn & column, size_t row_beg
     const auto & vec = assert_cast<const ColVecType &>(column);
     if constexpr (has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
     {
-        std::optional<T> opt = findExtremeMax(vec.getData().data(), row_begin, row_end);
+        std::optional<T> opt = findExtreme<T, false>(vec.getData().data(), row_begin, row_end);
         if (opt.has_value())
             setIfGreater(*opt);
     }

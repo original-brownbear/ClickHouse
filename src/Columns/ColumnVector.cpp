@@ -1293,8 +1293,8 @@ void ColumnVector<T>::getExtremes(Field & min, Field & max, size_t start, size_t
         */
     if constexpr (has_find_extreme_implementation<T> && is_floating_point<T>)
     {
-        auto cur_min = findExtremeMin(data.data(), start, end);
-        auto cur_max = findExtremeMax(data.data(), start, end);
+        auto cur_min = findExtreme<T, true>(data.data(), start, end);
+        auto cur_max = findExtreme<T, false>(data.data(), start, end);
 
         if (!cur_min || !cur_max)
         {

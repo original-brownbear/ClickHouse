@@ -210,11 +210,7 @@ struct ArrayAggregateImpl
                 continue;
             }
 
-            std::optional<Element> result;
-            if constexpr (aggregate_operation == AggregateOperation::min)
-                result = findExtremeMin(data, pos, end_of_array);
-            else
-                result = findExtremeMax(data, pos, end_of_array);
+            std::optional<Element> result = findExtreme<Element, aggregate_operation == AggregateOperation::min>(data, pos, end_of_array);
             chassert(result.has_value());
 
             if constexpr (is_floating_point<Element>)
