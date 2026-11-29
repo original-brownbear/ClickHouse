@@ -7,9 +7,18 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <IO/WriteHelpers.h>
 #include <base/AlignedUnion.h>
+#include <Common/findExtreme.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+extern const int TOO_LARGE_STRING_SIZE;
+extern const int NOT_IMPLEMENTED;
+}
+
 class Arena;
 class ReadBuffer;
 struct Settings;
@@ -192,23 +201,17 @@ private:
     {
         if (!has_value)
             return true;
-        if constexpr (is_smaller)
+
+        if constexpr (is_floating_point<T>)
         {
-            if constexpr (is_floating_point<T>)
-            {
-                /// IEEE 754: !(value >= to) is true when to > value OR value is NaN.
-                return !isNaN(to) && !(value <= to);
-            }
-            return to < value;
+            constexpr auto comparator = std::conditional_t<is_smaller, std::less_equal<>, std::greater_equal<>>{};
+            /// IEEE 754: !(value >= to) is true when to > value OR value is NaN.
+            return !isNaN(to) && !comparator(value, to);
         }
         else
         {
-            if constexpr (is_floating_point<T>)
-            {
-                /// IEEE 754: !(value >= to) is true when to > value OR value is NaN.
-                return !isNaN(to) && !(value >= to);
-            }
-            return to > value;
+            constexpr auto comparator = std::conditional_t<is_smaller, std::less<>, std::greater<>>{};
+            return comparator(to, value);
         }
     }
 
@@ -224,6 +227,140 @@ private:
         return false;
     }
 
+    /// The flag of row `i` is at index `i - row_begin`.
+    static std::unique_ptr<UInt8[]>
+    mergeIfAndNullFlags(const UInt8 * __restrict null_map, const UInt8 * __restrict if_flags, size_t row_begin, size_t row_end)
+    {
+        auto final_flags = std::make_unique_for_overwrite<UInt8[]>(row_end - row_begin);
+        for (size_t i = row_begin; i < row_end; ++i)
+            final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+        return final_flags;
+    }
+
+    template <bool smallest>
+    std::optional<size_t> getExtremalIndexNotNullIf(
+        const IColumn & column, const UInt8 * __restrict null_map, const UInt8 * __restrict if_map, size_t row_begin, size_t row_end) const
+    {
+        if (row_begin >= row_end)
+            return std::nullopt;
+
+        const auto & vec = assert_cast<const ColVecType &>(column);
+        const auto & vec_data = vec.getData();
+
+        if constexpr (has_find_extreme_index_implementation<T>)
+        {
+            std::optional<T> opt;
+            if (!if_map)
+            {
+                if constexpr (smallest)
+                    opt = findExtremeMinNotNull(vec.getData().data(), null_map, row_begin, row_end);
+                else
+                    opt = findExtremeMaxNotNull(vec.getData().data(), null_map, row_begin, row_end);
+                if (!opt.has_value())
+                    return std::nullopt;
+                T extremum = *opt;
+                for (size_t i = row_begin; i < row_end; i++)
+                {
+                    if constexpr (is_floating_point<T>)
+                    {
+                        /// We search for the exact byte representation, not the default floating point equal, otherwise we might not find the value (NaN)
+                        static_assert(std::is_trivial_v<T> && std::is_standard_layout_v<T>);
+                        if (!null_map[i]
+                            && std::memcmp(&vec_data[i], &extremum, sizeof(T)) == 0) // NOLINT (we are comparing FP with memcmp on purpose)
+                            return {i};
+                    }
+                    else
+                    {
+                        if (!null_map[i] && vec_data[i] == extremum)
+                            return {i};
+                    }
+                }
+            }
+            else if (!null_map)
+            {
+                if constexpr (smallest)
+                    opt = findExtremeMinIf(vec.getData().data(), if_map, row_begin, row_end);
+                else
+                    opt = findExtremeMaxIf(vec.getData().data(), if_map, row_begin, row_end);
+                if (!opt.has_value())
+                    return std::nullopt;
+                T extremum = *opt;
+                for (size_t i = row_begin; i < row_end; i++)
+                {
+                    if constexpr (is_floating_point<T>)
+                    {
+                        static_assert(std::is_trivial_v<T> && std::is_standard_layout_v<T>);
+                        if (if_map[i]
+                            && std::memcmp(&vec_data[i], &extremum, sizeof(T)) == 0) // NOLINT (we are comparing FP with memcmp on purpose)
+                            return {i};
+                    }
+                    else
+                    {
+                        if (if_map[i] && vec_data[i] == extremum)
+                            return {i};
+                    }
+                }
+            }
+            else
+            {
+                auto final_flags = mergeIfAndNullFlags(null_map, if_map, row_begin, row_end);
+                if (smallest)
+                    opt = findExtremeMinIf(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
+                else
+                    opt = findExtremeMaxIf(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
+                if (!opt.has_value())
+                    return std::nullopt;
+                T extremum = *opt;
+                for (size_t i = row_begin; i < row_end; i++)
+                {
+                    if constexpr (is_floating_point<T>)
+                    {
+                        static_assert(std::is_trivial_v<T> && std::is_standard_layout_v<T>);
+                        if (final_flags[i - row_begin]
+                            && std::memcmp(&vec_data[i], &extremum, sizeof(T)) == 0) // NOLINT (we are comparing FP with memcmp on purpose)
+                            return {i};
+                    }
+                    else
+                    {
+                        if (final_flags[i - row_begin] && vec_data[i] == extremum)
+                            return {i};
+                    }
+                }
+            }
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Failed to find index");
+        }
+        else
+        {
+            /// Find the first valid (non-null, satisfying if-condition) element, skipping NaN for floats.
+            /// Save the first valid index in case all valid elements are NaN.
+            size_t first_valid = row_begin;
+            while (first_valid < row_end && ((if_map && if_map[first_valid] == 0) || (null_map && null_map[first_valid] != 0)))
+                first_valid++;
+            if (first_valid == row_end)
+                return std::nullopt;
+
+            constexpr auto comparator = std::conditional_t<smallest, std::less<>, std::greater<>>{};
+            size_t index = first_valid;
+            if constexpr (is_floating_point<T>)
+            {
+                while (index < row_end && ((if_map && if_map[index] == 0) || (null_map && null_map[index] != 0) || isNaN(vec_data[index])))
+                    index++;
+                if (index == row_end)
+                    return {first_valid}; /// All valid elements are NaN, return the first valid one
+                for (size_t i = index + 1; i < row_end; i++)
+                    if ((!if_map || if_map[i] != 0) && (!null_map || null_map[i] == 0) && !isNaN(vec_data[i])
+                        && comparator(vec_data[i], vec_data[index]))
+                        index = i;
+            }
+            else
+            {
+                for (size_t i = index + 1; i < row_end; i++)
+                    if ((!if_map || if_map[i] != 0) && (!null_map || null_map[i] == 0) && comparator(vec_data[i], vec_data[index]))
+                        index = i;
+            }
+            return {index};
+        }
+    }
 };
 
 #define DISPATCH(TYPE) \
