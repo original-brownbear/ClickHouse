@@ -250,10 +250,7 @@ private:
             std::optional<T> opt;
             if (!if_map)
             {
-                if constexpr (smallest)
-                    opt = findExtremeMinNotNull(vec.getData().data(), null_map, row_begin, row_end);
-                else
-                    opt = findExtremeMaxNotNull(vec.getData().data(), null_map, row_begin, row_end);
+                opt = findExtremeNotNull<T, smallest>(vec.getData().data(), null_map, row_begin, row_end);
                 if (!opt.has_value())
                     return std::nullopt;
                 T extremum = *opt;
@@ -276,10 +273,7 @@ private:
             }
             else if (!null_map)
             {
-                if constexpr (smallest)
-                    opt = findExtremeMinIf(vec.getData().data(), if_map, row_begin, row_end);
-                else
-                    opt = findExtremeMaxIf(vec.getData().data(), if_map, row_begin, row_end);
+                opt = findExtremeIf<T, smallest>(vec.getData().data(), if_map, row_begin, row_end);
                 if (!opt.has_value())
                     return std::nullopt;
                 T extremum = *opt;
@@ -302,10 +296,7 @@ private:
             else
             {
                 auto final_flags = mergeIfAndNullFlags(null_map, if_map, row_begin, row_end);
-                if (smallest)
-                    opt = findExtremeMinIf(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
-                else
-                    opt = findExtremeMaxIf(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
+                opt = findExtremeIf<T,smallest>(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
                 if (!opt.has_value())
                     return std::nullopt;
                 T extremum = *opt;
@@ -357,6 +348,50 @@ private:
                         index = i;
             }
             return {index};
+        }
+    }
+
+
+    template <bool smallest>
+    void setExtremalNotNullIf(
+        const IColumn & column,
+        const UInt8 * __restrict null_map,
+        const UInt8 * __restrict if_map,
+        size_t row_begin,
+        size_t row_end,
+        Arena * arena)
+    {
+        chassert(if_map || null_map);
+
+        const auto & vec = assert_cast<const ColVecType &>(column);
+        if constexpr (has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
+        {
+            std::optional<T> opt;
+            if (!if_map)
+                opt = findExtremeNotNull<T, smallest>(vec.getData().data(), null_map, row_begin, row_end);
+            else if (!null_map)
+                opt = findExtremeIf<T, smallest>(vec.getData().data(), if_map, row_begin, row_end);
+            else
+            {
+                const auto final_flags = mergeIfAndNullFlags(null_map, if_map, row_begin, row_end);
+                opt = findExtremeIf<T, smallest>(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
+            }
+            if (opt.has_value())
+                setIfExtremal<smallest>(*opt);
+        }
+        else
+        {
+            size_t index = row_begin;
+            while (index < row_end && ((if_map && if_map[index] == 0) || (null_map && null_map[index] != 0)))
+                index++;
+            if (index == row_end)
+                return;
+
+            setIfExtremal<smallest>(column, index, arena);
+
+            for (size_t i = index + 1; i < row_end; i++)
+                if ((!if_map || if_map[i] != 0) && (!null_map || null_map[i] == 0))
+                    setIfExtremal<smallest>(column, i, arena);
         }
     }
 };

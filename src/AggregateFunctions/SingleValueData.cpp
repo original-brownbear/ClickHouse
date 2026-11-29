@@ -15,9 +15,6 @@
 #    include <base/extended_types.h>
 #endif
 
-#include <type_traits>
-
-
 namespace DB
 {
 
@@ -32,9 +29,7 @@ template <bool smallest>
 bool static is_extremal(const int compare_result)
 {
     if constexpr (smallest)
-    {
         return compare_result < 0;
-    }
     return compare_result > 0;
 }
 
@@ -107,14 +102,14 @@ std::optional<size_t> SingleValueDataBase::getGreatestIndexNotNullIf(
 
 void SingleValueDataBase::setSmallest(const IColumn & column, size_t row_begin, size_t row_end, Arena * arena)
 {
-    auto index = getSmallestIndex(column, row_begin, row_end);
+    auto index = getExtremalIndex<true>(column, row_begin, row_end);
     if (index)
         setIfSmaller(column, *index, arena);
 }
 
 void SingleValueDataBase::setGreatest(const IColumn & column, size_t row_begin, size_t row_end, Arena * arena)
 {
-    auto index = getGreatestIndex(column, row_begin, row_end);
+    auto index = getExtremalIndex<false>(column, row_begin, row_end);
     if (index)
         setIfGreater(column, *index, arena);
 }
@@ -140,7 +135,7 @@ void SingleValueDataBase::setGreatestNotNullIf(
     size_t row_end,
     Arena * arena)
 {
-    auto index = getGreatestIndexNotNullIf(column, null_map, if_map, row_begin, row_end);
+    auto index = getExtremalIndexNotNullIf<false>(column, null_map, if_map, row_begin, row_end);
     if (index)
         setIfGreater(column, *index, arena);
 }
@@ -311,39 +306,7 @@ void SingleValueDataFixed<T>::setSmallestNotNullIf(
     size_t row_end,
     Arena * arena)
 {
-    chassert(if_map || null_map);
-
-    const auto & vec = assert_cast<const ColVecType &>(column);
-    if constexpr (has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
-    {
-        std::optional<T> opt;
-        if (!if_map)
-            opt = findExtremeMinNotNull(vec.getData().data(), null_map, row_begin, row_end);
-        else if (!null_map)
-            opt = findExtremeMinIf(vec.getData().data(), if_map, row_begin, row_end);
-        else
-        {
-            auto final_flags = mergeIfAndNullFlags(null_map, if_map, row_begin, row_end);
-            opt = findExtremeMinIf(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
-        }
-
-        if (opt.has_value())
-            setIfSmaller(*opt);
-    }
-    else
-    {
-        size_t index = row_begin;
-        while ((index < row_end) && ((if_map && if_map[index] == 0) || (null_map && null_map[index] != 0)))
-            index++;
-        if (index == row_end)
-            return;
-
-        setIfSmaller(column, index, arena);
-
-        for (size_t i = index + 1; i < row_end; i++)
-            if ((!if_map || if_map[i] != 0) && (!null_map || null_map[i] == 0))
-                setIfSmaller(column, i, arena);
-    }
+    setExtremalNotNullIf<true>(column, null_map, if_map, row_begin, row_end, arena);
 }
 
 template <typename T>
@@ -355,39 +318,7 @@ void SingleValueDataFixed<T>::setGreatestNotNullIf(
     size_t row_end,
     Arena * arena)
 {
-    chassert(if_map || null_map);
-
-    const auto & vec = assert_cast<const ColVecType &>(column);
-    if constexpr (has_find_extreme_implementation<T> || underlying_has_find_extreme_implementation<T>)
-    {
-        std::optional<T> opt;
-        if (!if_map)
-            opt = findExtremeMaxNotNull(vec.getData().data(), null_map, row_begin, row_end);
-        else if (!null_map)
-            opt = findExtremeMaxIf(vec.getData().data(), if_map, row_begin, row_end);
-        else
-        {
-            auto final_flags = mergeIfAndNullFlags(null_map, if_map, row_begin, row_end);
-            opt = findExtremeMaxIf(vec.getData().data() + row_begin, final_flags.get(), 0, row_end - row_begin);
-        }
-
-        if (opt.has_value())
-            setIfGreater(*opt);
-    }
-    else
-    {
-        size_t index = row_begin;
-        while ((index < row_end) && ((if_map && if_map[index] == 0) || (null_map && null_map[index] != 0)))
-            index++;
-        if (index == row_end)
-            return;
-
-        setIfGreater(column, index, arena);
-
-        for (size_t i = index + 1; i < row_end; i++)
-            if ((!if_map || if_map[i] != 0) && (!null_map || null_map[i] == 0))
-                setIfGreater(column, i, arena);
-    }
+    setExtremalNotNullIf<false>(column, null_map, if_map, row_begin, row_end, arena);
 }
 
 /// Fallback for types without a `findExtreme*Index` implementation (128/256-bit integers and decimals): a scalar scan
