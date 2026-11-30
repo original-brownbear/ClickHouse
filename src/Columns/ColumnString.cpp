@@ -1,6 +1,5 @@
 #include <Columns/ColumnString.h>
 
-#include <cstring>
 #include <Columns/Collator.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/ColumnsCommon.h>
@@ -543,9 +542,9 @@ void ColumnString::gatherRangeIntoRows(char * rows, size_t row_length, size_t fi
     };
 
     if (null_map)
-        gather.template operator()<true>();
+        gather.operator()<true>();
     else
-        gather.template operator()<false>();
+        gather.operator()<false>();
 }
 
 size_t ColumnString::rowStoreOverflowBytes(size_t start, size_t count) const

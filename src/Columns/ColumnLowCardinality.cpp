@@ -5,15 +5,12 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/NumberTraits.h>
 #include <Common/Exception.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/assert_cast.h>
 #include <base/types.h>
 #include <base/sort.h>
-#include <base/scope_guard.h>
-
 
 namespace DB
 {
@@ -45,8 +42,7 @@ namespace
     template <typename T>
     PaddedPODArray<T> * getIndexesData(IColumn & indexes)
     {
-        auto * column = typeid_cast<ColumnVector<T> *>(&indexes);
-        if (column)
+        if (auto * column = typeid_cast<ColumnVector<T> *>(&indexes))
             return &column->getData();
 
         return nullptr;
@@ -401,9 +397,8 @@ void ColumnLowCardinality::insertRangeFromFullColumn(const IColumn & src, size_t
 
 void ColumnLowCardinality::checkIndexesAreLimited(const IColumn & indexes, UInt64 limit)
 {
-    auto check_for_type = [&](auto type)
+    auto check_for_type = [&]<typename ColumnType>(ColumnType)
     {
-        using ColumnType = decltype(type);
         const auto * column_ptr = typeid_cast<const ColumnVector<ColumnType> *>(&indexes);
 
         if (!column_ptr)
@@ -832,16 +827,14 @@ struct LowCardinalityComparator
     const IndexColumn & real_indexes;               /// Indexes column
     const PaddedPODArray<UInt64> & rank_by_index;   /// Maps original dictionary index to its rank in the sorted dictionary
 
-    inline bool operator () (size_t lhs, size_t rhs) const
+    bool operator () (size_t lhs, size_t rhs) const
     {
-        int ret = 0;
 
         const UInt64 lhs_index = real_indexes.getUInt(lhs);
         const UInt64 rhs_index = real_indexes.getUInt(rhs);
 
-        if (lhs_index == rhs_index)
-            ret = 0;
-        else
+        int ret = 0;
+        if (lhs_index != rhs_index)
             ret = CompareHelper<UInt64>::compare(rank_by_index[lhs_index], rank_by_index[rhs_index], 0);
 
         if (stable && ret == 0)

@@ -4,7 +4,6 @@
 #include <Columns/IColumn_fwd.h>
 #include <Core/TypeId.h>
 #include <base/types.h>
-#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/typeid_cast.h>
@@ -228,7 +227,7 @@ public:
     struct Options
     {
         Int64 optimize_const_name_size = -1;
-        bool notFull(WriteBufferFromOwnString & buf) const;
+        [[nodiscard]] bool notFull(const WriteBufferFromOwnString & buf) const;
     };
 
     virtual void getValueNameImpl(WriteBufferFromOwnString &, size_t, const Options &) const = 0;

@@ -197,7 +197,7 @@ private:
     /// The transform's own component, preceded by the adaptive session's when the transform is an adaptive producer.
     std::array<ISpillable *, 2> spillables{&spillable, nullptr};
 
-    size_t getGeneratingStepGroup() const;
+    static size_t getGeneratingStepGroup();
 
     /// Rebuilds `variants` to the shared kept key set (see ManyAggregatedData::SharedKeptKeys).
     /// With `may_freeze` (this stream has just exceeded `max_rows_to_group_by`), publishes the

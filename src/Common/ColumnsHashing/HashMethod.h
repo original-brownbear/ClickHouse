@@ -704,7 +704,7 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
         {
             column = key_columns[0];
         }
-        const ColumnFixedString & column_string = assert_cast<const ColumnFixedString &>(*column);
+        const auto & column_string = assert_cast<const ColumnFixedString &>(*column);
         n = column_string.getN();
         chars = &column_string.getChars();
     }
@@ -1209,7 +1209,7 @@ struct HashMethodHashed
 
     /// A prepared key is compared with the cached one by `Base`.
     template <typename Data>
-    ALWAYS_INLINE typename Base::EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
+    ALWAYS_INLINE Base::EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
     {
         if constexpr (use_cache)
         {
@@ -1223,7 +1223,7 @@ struct HashMethodHashed
     }
 
     template <typename Data>
-    ALWAYS_INLINE typename Base::FindResult findKey(Data & data, size_t row, Arena & pool)
+    ALWAYS_INLINE Base::FindResult findKey(Data & data, size_t row, Arena & pool)
     {
         if constexpr (use_cache)
         {

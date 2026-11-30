@@ -1910,7 +1910,7 @@ private:
     /// A set method has no aggregate states: merging a block back only re-registers its keys.
     template <typename State, typename Table>
     requires SetAggregationState<State>
-    void mergeStreamsImplCase(
+    static void mergeStreamsImplCase(
         Arena * aggregates_pool,
         State & state,
         Table & data,
@@ -1921,7 +1921,7 @@ private:
         const AggregateColumnsConstData & aggregate_columns_data,
         std::atomic<bool> & is_cancelled,
         Arena * arena_for_keys,
-        DeferredMerges * deferred = nullptr) const;
+        DeferredMerges * deferred = nullptr);
 
     /// `arena_for_keys` used to store serialized aggregation keys (in methods like `serialized`) to save some space.
     /// If not provided, aggregates_pool is used instead. Refer to mergeBlocks() for an usage example.

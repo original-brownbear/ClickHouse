@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstring>
 
 #include <Columns/IColumn.h>
 #include <Columns/IColumnImpl.h>

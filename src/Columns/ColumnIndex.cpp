@@ -48,8 +48,7 @@ void ColumnIndex::callForType(Callback && callback, size_t size_of_type)
 
 size_t ColumnIndex::getSizeOfIndexType(const IColumn & column, size_t hint)
 {
-    auto check_for = [&](auto type) { return typeid_cast<const ColumnVector<decltype(type)> *>(&column) != nullptr; };
-    auto try_get_size_for = [&](auto type) -> size_t { return check_for(type) ? sizeof(decltype(type)) : 0; };
+    auto try_get_size_for = [&]<typename T>(T) -> size_t { return typeid_cast<const ColumnVector<T> *>(&column) != nullptr ? sizeof(T) : 0; };
 
     if (hint)
     {
@@ -80,7 +79,7 @@ void ColumnIndex::attachIndexes(MutableColumnPtr indexes_)
 }
 
 template <typename IndexType>
-typename ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData()
+ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData()
 {
     auto * positions_ptr = typeid_cast<ColumnVector<IndexType> *>(indexes.get());
     if (!positions_ptr)
@@ -91,7 +90,7 @@ typename ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData()
 }
 
 template <typename IndexType>
-const typename ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData() const
+const ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData() const
 {
     const auto * positions_ptr = typeid_cast<const ColumnVector<IndexType> *>(indexes.get());
     if (!positions_ptr)
@@ -104,7 +103,7 @@ const typename ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData(
 template <typename IndexType>
 void ColumnIndex::convertIndexes()
 {
-    auto convert = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    callForType([&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
         auto & data = getIndexesData<CurIndexType>();
 
@@ -114,39 +113,40 @@ void ColumnIndex::convertIndexes()
 
         if (sizeof(CurIndexType) != sizeof(IndexType))
         {
-            size_t size = data.size();
-            auto new_indexes = ColumnVector<IndexType>::create(size);
-            auto & new_data = new_indexes->getData();
+            indexes = [&]
+            {
+                size_t size = data.size();
+                auto new_indexes = ColumnVector<IndexType>::create(size);
+                auto & new_data = new_indexes->getData();
+                /// TODO: Optimize with SSE?
+                for (size_t i = 0; i < size; ++i)
+                    new_data[i] = static_cast<IndexType>(data[i]);
 
-            /// TODO: Optimize with SSE?
-            for (size_t i = 0; i < size; ++i)
-                new_data[i] = static_cast<IndexType>(data[i]);
-
-            indexes = std::move(new_indexes);
+                return new_indexes;
+            }();
             size_of_type = sizeof(IndexType);
         }
-    };
-
-    callForType(std::move(convert), size_of_type);
+    }, size_of_type);
 
     checkSizeOfType();
 }
 
 void ColumnIndex::expandType()
 {
-    auto expand = [&](auto type)
-    {
-        using CurIndexType = decltype(type);
-        constexpr auto next_size = NumberTraits::nextSize(sizeof(CurIndexType));
-        if (next_size == sizeof(CurIndexType))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't expand indexes type for ColumnLowCardinality from type: {}",
-                            demangle(typeid(CurIndexType).name()));
+    callForType(
+        [&]<typename CurIndexType>(CurIndexType)
+        {
+            constexpr auto next_size = NumberTraits::nextSize(sizeof(CurIndexType));
+            if (next_size == sizeof(CurIndexType))
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "Can't expand indexes type for ColumnLowCardinality from type: {}",
+                    demangle(typeid(CurIndexType).name()));
 
-        using NewIndexType = typename NumberTraits::Construct<false, false, next_size>::Type;
-        convertIndexes<NewIndexType>();
-    };
-
-    callForType(std::move(expand), size_of_type);
+            using NewIndexType = NumberTraits::Construct<false, false, next_size>::Type;
+            convertIndexes<NewIndexType>();
+        },
+        size_of_type);
 }
 
 size_t ColumnIndex::getMaxIndexForCurrentType() const
@@ -161,13 +161,7 @@ size_t ColumnIndex::getMaxIndexForCurrentType() const
 size_t ColumnIndex::getIndexAt(size_t row) const
 {
     size_t index = 0;
-    auto get_index = [&](auto type)
-    {
-        using CurIndexType = decltype(type);
-        index = getIndexesData<CurIndexType>()[row];
-    };
-
-    callForType(std::move(get_index), size_of_type);
+    callForType([&]<typename CurIndexType>(CurIndexType) { index = getIndexesData<CurIndexType>()[row]; }, size_of_type);
     return index;
 }
 
@@ -179,8 +173,7 @@ void ColumnIndex::setIndexesWhereMaskZero(const IColumn::Filter & mask, UInt64 v
             "Mask of size {} at offset {} does not match ColumnIndex of size {}",
             mask.size(), offset, size());
     chassert(value <= getMaxIndexForCurrentType());
-
-    auto set_value = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    callForType([&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
         auto & data = getIndexesData<CurIndexType>();
         const auto typed_value = static_cast<CurIndexType>(value);
@@ -189,9 +182,7 @@ void ColumnIndex::setIndexesWhereMaskZero(const IColumn::Filter & mask, UInt64 v
             if (!mask[row])
                 data[offset + row] = typed_value;
         }
-    };
-
-    callForType(std::move(set_value), size_of_type);
+    }, size_of_type);
 }
 
 
@@ -200,15 +191,13 @@ void ColumnIndex::insertIndex(size_t index)
     while (index > getMaxIndexForCurrentType())
         expandType();
 
-    auto insert = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    callForType([&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
         /// `size_of_type` tracks the type of `indexes` and `expandType` keeps the two in sync, so
         /// this is `static_cast` in release. `getIndexesData` would run a `typeid_cast` instead, and
         /// this is the per-value path.
         assert_cast<ColumnVector<CurIndexType> *>(indexes.get())->getData().push_back(static_cast<CurIndexType>(index));
-    };
-
-    callForType(std::move(insert), size_of_type);
+    }, size_of_type);
 
     /// Same invariant, so re-deriving it from `indexes` is a debug-only check here.
     chassert(size_of_type == getSizeOfIndexType(*indexes, size_of_type));
@@ -219,22 +208,19 @@ void ColumnIndex::insertManyIndexes(size_t index, size_t length)
     while (index > getMaxIndexForCurrentType())
         expandType();
 
-    auto insert = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    callForType([&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
         auto & indexes_data = getIndexesData<CurIndexType>();
         indexes_data.resize_fill(indexes_data.size() + length, static_cast<CurIndexType>(index));
-    };
-
-    callForType(std::move(insert), size_of_type);
+    }, size_of_type);
 
     checkSizeOfType();
 }
 
 void ColumnIndex::insertIndexesRange(const IColumn & column, size_t offset, size_t limit)
 {
-    auto insert_for_type = [&](auto type)
+    auto insert_for_type = [&]<typename ColumnType>(ColumnType)
     {
-        using ColumnType = decltype(type);
         const auto * column_ptr = typeid_cast<const ColumnVector<ColumnType> *>(&column);
 
         if (!column_ptr)
@@ -257,9 +243,8 @@ void ColumnIndex::insertIndexesRange(const IColumn & column, size_t offset, size
                     limit,
                     column_size);
 
-            auto copy = [&](auto cur_type)
+            callForType([&]<typename CurIndexType>(CurIndexType)
             {
-                using CurIndexType = decltype(cur_type);
                 auto & indexes_data = getIndexesData<CurIndexType>();
                 const auto & column_data = column_ptr->getData();
 
@@ -268,9 +253,7 @@ void ColumnIndex::insertIndexesRange(const IColumn & column, size_t offset, size
 
                 for (size_t i = 0; i < limit; ++i)
                     indexes_data[size + i] = static_cast<CurIndexType>(column_data[offset + i]);
-            };
-
-            callForType(std::move(copy), size_of_type);
+            }, size_of_type);
         }
 
         return true;
@@ -298,7 +281,7 @@ void ColumnIndex::insertIndexesRangeWithShift(const IColumn & column, size_t off
         if (!column_ptr)
             return false;
 
-        auto copy = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+        callForType([&]<typename CurIndexType>(CurIndexType /*type_value*/)
         {
             auto & indexes_data = getIndexesData<CurIndexType>();
             const auto & column_data = column_ptr->getData();
@@ -308,9 +291,7 @@ void ColumnIndex::insertIndexesRangeWithShift(const IColumn & column, size_t off
 
             for (size_t i = 0; i < limit; ++i)
                 indexes_data[size + i] = static_cast<CurIndexType>(static_cast<CurIndexType>(column_data[offset + i]) + shift);
-        };
-
-        callForType(std::move(copy), size_of_type);
+        }, size_of_type);
 
         return true;
     };
@@ -327,34 +308,33 @@ void ColumnIndex::insertIndexesRangeWithShift(const IColumn & column, size_t off
 
 void ColumnIndex::callForIndexes(std::function<void(size_t, size_t)> && callback, size_t start, size_t end) const
 {
-    auto callback_for_type = [&](auto cur_type)
-    {
-        using CurIndexType = decltype(cur_type);
-        const auto & data = getIndexesData<CurIndexType>();
-        for (size_t i = start; i != end; ++i)
-            callback(i, data[i]);
-    };
-
-    callForType(std::move(callback_for_type), size_of_type);
+    callForType(
+        [&]<typename CurIndexType>(CurIndexType)
+        {
+            const auto & data = getIndexesData<CurIndexType>();
+            for (size_t i = start; i != end; ++i)
+                callback(i, data[i]);
+        },
+        size_of_type);
 }
 
 std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_data_size) const
 {
     size_t used_rows = 0;
     IColumn::Filter filter(indexed_data_size, 0);
-    auto create_filter = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
-    {
-        const auto & data = getIndexesData<CurIndexType>();
-        for (size_t i = 0; i != data.size(); ++i)
-            if (!filter[data[i]])
-            {
-                filter[data[i]] = 1;
-                if (++used_rows == indexed_data_size)
-                    return;
-            }
-    };
-
-    callForType(std::move(create_filter), size_of_type);
+    callForType(
+        [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+        {
+            const auto & data = getIndexesData<CurIndexType>();
+            for (size_t i = 0; i != data.size(); ++i)
+                if (!filter[data[i]])
+                {
+                    filter[data[i]] = 1;
+                    if (++used_rows == indexed_data_size)
+                        return;
+                }
+        },
+        size_of_type);
 
     if (used_rows == indexed_data_size)
         return std::nullopt;
@@ -365,23 +345,23 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
 size_t ColumnIndex::compactIndexes(const IColumn::Filter & filter, size_t indexed_data_size)
 {
     size_t result_size = 0;
-    auto adjust_indexes = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
-    {
-        PaddedPODArray<CurIndexType> indexes_remapping(indexed_data_size);
-        size_t new_index = 0;
-        for (size_t i = 0; i != filter.size(); ++i)
+    callForType(
+        [&]<typename CurIndexType>(CurIndexType /*type_value*/)
         {
-            if (filter[i])
-                indexes_remapping[i] = static_cast<CurIndexType>(new_index++);
-        }
-        auto & data = getIndexesData<CurIndexType>();
-        for (size_t i = 0; i != data.size(); ++i)
-            data[i] = indexes_remapping[data[i]];
+            PaddedPODArray<CurIndexType> indexes_remapping(indexed_data_size);
+            size_t new_index = 0;
+            for (size_t i = 0; i != filter.size(); ++i)
+            {
+                if (filter[i])
+                    indexes_remapping[i] = static_cast<CurIndexType>(new_index++);
+            }
+            auto & data = getIndexesData<CurIndexType>();
+            for (size_t i = 0; i != data.size(); ++i)
+                data[i] = indexes_remapping[data[i]];
 
-        result_size = new_index;
-    };
-
-    callForType(std::move(adjust_indexes), size_of_type);
+            result_size = new_index;
+        },
+        size_of_type);
 
     return result_size;
 }
@@ -448,18 +428,15 @@ ColumnIndex::CompactIndexedColumnsResult ColumnIndex::buildCompactIndexedColumns
 
 void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, const PaddedPODArray<UInt8> & mask, size_t start, size_t end) const
 {
-    auto create_filter = [&](auto cur_type)
+    callForType([&]<typename CurIndexType>(CurIndexType)
     {
-        using CurIndexType = decltype(cur_type);
         const auto & data = getIndexesData<CurIndexType>();
         for (size_t i = start; i != end; ++i)
         {
             if (mask[data[i]])
                 result_indexes.push_back(i);
         }
-    };
-
-    callForType(std::move(create_filter), size_of_type);
+    }, size_of_type);
 }
 
 
@@ -472,29 +449,25 @@ void ColumnIndex::insertIndexesRange(size_t start, size_t length)
     while (max_index > getMaxIndexForCurrentType())
         expandType();
 
-    auto insert = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    callForType([&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
         auto & indexes_data = getIndexesData<CurIndexType>();
         indexes_data.reserve(indexes_data.size() + length);
         size_t end = start + length;
         for (size_t index = start; index != end; ++index)
             indexes_data.push_back(static_cast<CurIndexType>(index));
-    };
-
-    callForType(std::move(insert), size_of_type);
+    }, size_of_type);
 
     checkSizeOfType();
 }
 
 void ColumnIndex::resizeAssumeReserve(size_t n)
 {
-    auto resize = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    callForType([&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
         auto & indexes_data = getIndexesData<CurIndexType>();
         indexes_data.resize_assume_reserved(n);
-    };
-
-    callForType(std::move(resize), size_of_type);
+    }, size_of_type);
 }
 
 void ColumnIndex::checkSizeOfType()
@@ -506,34 +479,31 @@ void ColumnIndex::checkSizeOfType()
 
 void ColumnIndex::countRowsInIndexedData(ColumnUInt64::Container & counts) const
 {
-    auto counter = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
-    {
-        auto & data = getIndexesData<CurIndexType>();
-        for (auto pos : data)
-            ++counts[pos];
-    };
-    callForType(std::move(counter), size_of_type);
+    callForType(
+        [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+        {
+            for (auto & data = getIndexesData<CurIndexType>(); auto pos : data)
+                ++counts[pos];
+        },
+        size_of_type);
 }
 
 bool ColumnIndex::containsDefault() const
 {
     bool contains = false;
-
-    auto check_contains_default = [&](auto x)
-    {
-        using CurIndexType = decltype(x);
-        auto & data = getIndexesData<CurIndexType>();
-        for (auto pos : data)
+    callForType(
+        [&]<typename CurIndexType>(CurIndexType)
         {
-            if (pos == 0)
+            for (auto & data = getIndexesData<CurIndexType>(); auto pos : data)
             {
-                contains = true;
-                break;
+                if (pos == 0)
+                {
+                    contains = true;
+                    break;
+                }
             }
-        }
-    };
-
-    callForType(std::move(check_contains_default), size_of_type);
+        },
+        size_of_type);
     return contains;
 }
 
@@ -541,10 +511,8 @@ void ColumnIndex::computeHashInto(
     const PaddedPODArray<UInt32> & dict_hash, size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const
 {
     const UInt32 * dict_hash_data = dict_hash.data();
-
-    auto gather = [&](auto x)
+    callForType([&]<typename CurIndexType>(CurIndexType)
     {
-        using CurIndexType = decltype(x);
         const auto & data = getIndexesData<CurIndexType>();
 
         for (size_t i = row_begin; i < row_end; ++i)
@@ -553,24 +521,22 @@ void ColumnIndex::computeHashInto(
             UInt32 & out = hash_out[i - row_begin];
             out = initial ? value : combineWeakHash32(value, out);
         }
-    };
-
-    callForType(std::move(gather), size_of_type);
+    }, size_of_type);
 }
 
 void ColumnIndex::collectSerializedValueSizes(
     PaddedPODArray<UInt64> & sizes, const PaddedPODArray<UInt64> & dict_sizes) const
 {
-    auto func = [&](auto x)
-    {
-        using CurIndexType = decltype(x);
-        auto & data = getIndexesData<CurIndexType>();
+    callForType(
+        [&]<typename CurIndexType>(CurIndexType)
+        {
+            auto & data = getIndexesData<CurIndexType>();
 
-        size_t rows = sizes.size();
-        for (size_t i = 0; i < rows; ++i)
-            sizes[i] += dict_sizes[data[i]];
-    };
-    callForType(std::move(func), size_of_type);
+            size_t rows = sizes.size();
+            for (size_t i = 0; i < rows; ++i)
+                sizes[i] += dict_sizes[data[i]];
+        },
+        size_of_type);
 }
 
 void ColumnIndex::expand(const IColumn::Filter & mask, bool inverted)

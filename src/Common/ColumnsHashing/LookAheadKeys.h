@@ -42,7 +42,7 @@ public:
 
     /// Prefetches the cell of the key of row `row + look_ahead`, if that row is below `end`.
     template <typename State, typename Data>
-    ALWAYS_INLINE void prefetch(State & state, Data & data, size_t row, size_t look_ahead, size_t end, Arena & pool)
+    ALWAYS_INLINE static void prefetch(State & state, Data & data, size_t row, size_t look_ahead, size_t end, Arena & pool)
     {
         if (row + look_ahead < end)
             data.prefetch(state.getKeyHolder(row + look_ahead, pool));
@@ -50,7 +50,7 @@ public:
 
     /// Builds the key of `row` and inserts it.
     template <typename State, typename Data>
-    ALWAYS_INLINE auto emplaceKey(State & state, Data & data, size_t row, Arena & pool)
+    ALWAYS_INLINE static auto emplaceKey(State & state, Data & data, size_t row, Arena & pool)
     {
         return state.emplaceKey(data, row, pool);
     }

@@ -1132,9 +1132,9 @@ private:
         return Status::NeedData;
     }
 
-    IProcessor::Status prepareParallelizeSingleLevel()
+    Status prepareParallelizeSingleLevel() const
     {
-        for (auto & input : inputs)
+        for (const auto & input : inputs)
         {
             if (!input.isFinished())
                 return Status::NeedData;
@@ -1250,7 +1250,7 @@ private:
         {
             if (chunk.hasRows())
             {
-                chunk.getChunkInfos().template get<AggregatedChunkInfo>()->out_of_order_buckets = out_of_order_buckets;
+                chunk.getChunkInfos().get<AggregatedChunkInfo>()->out_of_order_buckets = out_of_order_buckets;
                 output.push(std::move(chunk));
                 return Status::PortFull;
             }
@@ -1651,7 +1651,7 @@ AggregatingTransform::AggregatingTransform(
 
 AggregatingTransform::~AggregatingTransform() = default;
 
-size_t AggregatingTransform::getGeneratingStepGroup() const
+size_t AggregatingTransform::getGeneratingStepGroup()
 {
     /// After consumption finishes, this transform generates the child processors that perform
     /// the merge / final part of aggregation. Those children belong to the generating stage,
@@ -1760,7 +1760,7 @@ IProcessor::PipelineUpdate AggregatingTransform::updatePipeline()
     inputs.emplace_back(out.getHeader(), this);
     connect(out, inputs.back());
     is_pipeline_created = true;
-    for (auto & proc : processors)
+    for (const auto & proc : processors)
         proc->inheritQueryPlanStepFromParent(*this, getGeneratingStepGroup());
 
     return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};

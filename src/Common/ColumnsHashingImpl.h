@@ -6,7 +6,6 @@
 #include <Common/assert_cast.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Interpreters/KeysNullMap.h>
-#include <Common/HashTable/Prefetching.h>
 
 #include <cstring>
 #include <limits>
@@ -84,7 +83,7 @@ struct SubRangeStateOf
 };
 
 template <typename State>
-using SubRangeState = typename SubRangeStateOf<State>::Type;
+using SubRangeState = SubRangeStateOf<State>::Type;
 
 /// A `SubRangeState` packs the keys of its sub-range into an array ahead of the lookups only when the sub-range holds
 /// at least this many rows. It packs the rows of a shorter one one by one: the array would cost more to allocate and
@@ -250,7 +249,7 @@ public:
 
     /// Whether borrowed key bytes survive later `getKeyHolder` calls and key discards within this block.
     /// Methods that reuse serialization scratch or roll back key allocations override this contract.
-    [[nodiscard]] bool keyViewsAreBlockStable() const { return true; }
+    [[nodiscard]] static bool keyViewsAreBlockStable() { return true; }
 
     template <typename Data>
     ALWAYS_INLINE EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
@@ -690,7 +689,7 @@ protected:
 
     [[nodiscard]] const ColumnRawPtrs & getActualColumns() const { return actual_columns; }
 
-    [[nodiscard]] KeysNullMap<Key> createBitmap(size_t) const
+    [[nodiscard]] static KeysNullMap<Key> createBitmap(size_t)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Internal error: calling createBitmap() for non-nullable keys is forbidden");
     }

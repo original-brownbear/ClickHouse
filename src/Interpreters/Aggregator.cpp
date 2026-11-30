@@ -3987,9 +3987,9 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
     /// Merges into `dst_table` a source cell that a walk of its table or its cell index handed out. `dst_table` is
     /// the destination table, or the sub-table of the destination that pairs with the walked sub-table of the
     /// source.
-    auto merge_cell_into = [&](auto & dst_table, const auto & key, [[maybe_unused]] auto && src_data, size_t hash_value)
+    auto merge_cell_into = [&]<typename T>(T & dst_table, const auto & key, [[maybe_unused]] auto && src_data, size_t hash_value)
     {
-        typename std::decay_t<decltype(dst_table)>::LookupResult it;
+        typename std::decay_t<T>::LookupResult it;
         bool inserted = false;
 
         if constexpr (is_void_mapped)
@@ -6163,7 +6163,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
     const AggregateColumnsConstData &,
     std::atomic<bool> &,
     Arena * arena_for_keys,
-    DeferredMerges *) const
+    DeferredMerges *)
 {
     /// With `no_more_keys` the keys that are not already there are dropped, so there is nothing to insert.
     if (no_more_keys)

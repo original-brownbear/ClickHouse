@@ -149,9 +149,8 @@ std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants 
 {
     chassert(is_simple_count);
     std::vector<UInt64> counts;
-    const auto append_table_counts = [&](auto & method)
+    const auto append_table_counts = [&]<typename Method>(Method & method)
     {
-        using Method = std::decay_t<decltype(method)>;
         if constexpr (MapAggregationMethod<Method>)
         {
             method.data.forEachMapped([&](AggregateDataPtr & mapped) { counts.push_back(getInlineCountState(mapped)); });
@@ -981,7 +980,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         /// copied from there. The values of one row form one contiguous range, which is rolled back once the record is
         /// written, so the scratch copies do not accumulate until the spill check. The arena is separate from
         /// `scratch_pool`, where the key holders of `write_key` may allocate and roll back in between.
-        const IColumn::SerializationSettings serialization_settings;
+        constexpr IColumn::SerializationSettings serialization_settings;
         std::vector<std::optional<size_t>> serialized_in_scratch(variable_sources.size());
         std::optional<Arena> argument_scratch;
 

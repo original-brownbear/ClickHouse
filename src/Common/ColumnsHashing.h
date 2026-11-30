@@ -12,7 +12,6 @@
 #include <Common/SipHash.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/assert_cast.h>
-#include <base/unaligned.h>
 
 #include <Columns/ColumnLowCardinality.h>
 
@@ -96,7 +95,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
     };
 
     static constexpr bool has_mapped = !std::is_same_v<Mapped, void>;
-    using EmplaceResult = typename Base::EmplaceResult;
+    using EmplaceResult = Base::EmplaceResult;
     using FindResult = columns_hashing_impl::FindResultImpl<Mapped>;
 
     static constexpr bool has_cheap_key_calculation = Base::has_cheap_key_calculation;
@@ -191,8 +190,8 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         key_columns = {dict};
         const bool is_shared_dict = column->isSharedDictionary();
 
-        typename LowCardinalityDictionaryCache::DictionaryKey dictionary_key{};
-        typename LowCardinalityDictionaryCache::CachedValuesPtr cached_values;
+        LowCardinalityDictionaryCache::DictionaryKey dictionary_key{};
+        LowCardinalityDictionaryCache::CachedValuesPtr cached_values;
 
         if (is_shared_dict)
         {
@@ -215,7 +214,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
             {
                 if (is_shared_dict)
                 {
-                    cached_values = std::make_shared<typename LowCardinalityDictionaryCache::CachedValues>();
+                    cached_values = std::make_shared<LowCardinalityDictionaryCache::CachedValues>();
                     cached_values->saved_hash = saved_hash;
                     cached_values->dictionary_holder = dictionary_holder;
 
@@ -481,12 +480,12 @@ public:
   */
 template <typename Value, typename Mapped, bool nullable, bool prealloc>
 struct HashMethodSerialized
-    : public columns_hashing_impl::HashMethodBase<HashMethodSerialized<Value, Mapped, nullable, prealloc>, Value, Mapped, false>
+    : columns_hashing_impl::HashMethodBase<HashMethodSerialized<Value, Mapped, nullable, prealloc>, Value, Mapped, false>
 {
-    using Self = HashMethodSerialized<Value, Mapped, nullable, prealloc>;
+    using Self = HashMethodSerialized;
     using Base = columns_hashing_impl::HashMethodBase<Self, Value, Mapped, false>;
-    using EmplaceResult = typename Base::EmplaceResult;
-    using FindResult = typename Base::FindResult;
+    using EmplaceResult = Base::EmplaceResult;
+    using FindResult = Base::FindResult;
 
     static HashMethodContextPtr createContext(const HashMethodContextSettings & settings)
     {

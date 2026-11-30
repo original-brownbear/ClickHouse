@@ -11,8 +11,8 @@ namespace DB
 class IColumnUnique : public IColumn
 {
 public:
-    using ColumnUniquePtr = IColumn::template immutable_ptr<IColumnUnique>;
-    using MutableColumnUniquePtr = IColumn::template mutable_ptr<IColumnUnique>;
+    using ColumnUniquePtr = immutable_ptr<IColumnUnique>;
+    using MutableColumnUniquePtr = mutable_ptr<IColumnUnique>;
 
     /// Column always contains Null if it's Nullable and empty string if it's String or Nullable(String).
     /// So, size may be greater than the number of inserted unique values.

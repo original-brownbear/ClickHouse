@@ -24,19 +24,16 @@
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/IColumnDummy.h>
 #include <Columns/IColumn_fwd.h>
-#include <Core/Block.h>
 #include <Core/Field.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
-#include <Interpreters/RowDataStore.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
 #include <base/types.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 
-using Hash = CityHash_v1_0_2::uint128;
 using HashState = SipHash;
 
 namespace DB
@@ -60,7 +57,7 @@ void throwColumnConvertNotSupported(std::string_view type_name, const char * as_
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot get the value of {} as {}", type_name, as_type);
 }
 
-bool IColumn::Options::notFull(WriteBufferFromOwnString & buf) const
+bool IColumn::Options::notFull(const WriteBufferFromOwnString & buf) const
 {
     return optimize_const_name_size < 0 || static_cast<Int64>(buf.count()) <= optimize_const_name_size;
 }
@@ -461,7 +458,7 @@ void IColumnHelper<Derived, Parent>::insertFromEither(
 }
 
 template <typename Derived, bool reversed>
-void compareColumnImpl(
+static void compareColumnImpl(
     const Derived & lhs,
     const Derived & rhs,
     size_t rhs_row_num,
@@ -491,7 +488,7 @@ void compareColumnImpl(
 }
 
 template <typename Derived, bool reversed>
-void compareWithIndexImpl(
+static void compareWithIndexImpl(
     const Derived & lhs,
     const Derived & rhs,
     size_t rhs_row_num,
@@ -808,10 +805,9 @@ std::string_view IColumnHelper<Derived, Parent>::serializeValueIntoArenaWithNull
     const auto & self = static_cast<const Derived &>(*this);
     if (is_null)
     {
-        char * memory = nullptr;
         if (is_null[n])
         {
-            memory = arena.allocContinue(1, begin);
+            char * memory = arena.allocContinue(1, begin);
             *memory = 1;
             return {memory, 1};
         }
@@ -820,13 +816,13 @@ std::string_view IColumnHelper<Derived, Parent>::serializeValueIntoArenaWithNull
         if (serialized_value_size)
         {
             size_t total_size = *serialized_value_size + 1 /* null map byte */;
-            memory = arena.allocContinue(total_size, begin);
+            char * memory = arena.allocContinue(total_size, begin);
             *memory = 0;
             self.serializeValueIntoMemory(n, memory + 1, settings);
             return {memory, total_size};
         }
 
-        memory = arena.allocContinue(1, begin);
+        char * memory = arena.allocContinue(1, begin);
         *memory = 0;
         auto res = self.serializeValueIntoArena(n, arena, begin, settings);
         return std::string_view(res.data() - 1, res.size() + 1);
