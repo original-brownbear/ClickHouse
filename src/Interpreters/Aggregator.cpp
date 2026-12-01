@@ -6363,8 +6363,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
     if (!arena_for_keys)
         arena_for_keys = aggregates_pool;
 
-    for (size_t i = row_begin; i < row_end; ++i)
-        state.emplaceKey(data, i, *arena_for_keys); /// NOLINT(clang-analyzer-core.NonNullParamChecker)
+    state.emplaceKeyRange(data, row_begin, row_end, *arena_for_keys, [](auto) { }); /// NOLINT(clang-analyzer-core.NonNullParamChecker)
 }
 
 template <typename State, typename Table>

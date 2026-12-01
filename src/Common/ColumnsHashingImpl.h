@@ -252,6 +252,15 @@ public:
     /// Methods that reuse serialization scratch or roll back key allocations override this contract.
     [[nodiscard]] bool keyViewsAreBlockStable() const { return true; }
 
+    template <typename Data, typename Callback>
+    void emplaceKeyRange(Data & data, const size_t row_start, const size_t row_end, Arena & pool, Callback && callback)
+    {
+        for (size_t i = row_start; i < row_end; ++i)
+        {
+            callback(emplaceKey(data, i, pool));
+        }
+    }
+
     template <typename Data>
     ALWAYS_INLINE EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
     {

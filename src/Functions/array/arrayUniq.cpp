@@ -1,15 +1,15 @@
-#include <Functions/IFunction.h>
-#include <Functions/FunctionFactory.h>
-#include <Functions/FunctionHelpers.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
-#include <Common/HashTable/ClearableHashSet.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/FunctionHelpers.h>
+#include <Functions/IFunction.h>
 #include <Common/ColumnsHashing.h>
+#include <Common/HashTable/ClearableHashSet.h>
 
 
 namespace DB
@@ -211,20 +211,22 @@ void FunctionArrayUniq::executeMethodImpl(
         set.clear();
         bool found_null = false;
         ColumnArray::Offset off = offsets[i];
-        for (ColumnArray::Offset j = prev_off; j < off; ++j)
+        if constexpr (has_null_map)
         {
-            if constexpr (has_null_map)
-            { // NOLINT
+            for (ColumnArray::Offset j = prev_off; j < off; ++j)
+            {
                 if ((*null_map)[j])
                 {
                     found_null = true;
                     continue;
                 }
+                method.emplaceKey(set, j, pool);
             }
-
-            method.emplaceKey(set, j, pool);
         }
-
+        else
+        {
+            method.emplaceKeyRange(set, prev_off, off, pool, [](auto) { });
+        }
         res_values[i] = static_cast<UInt32>(set.size() + found_null);
         prev_off = off;
     }

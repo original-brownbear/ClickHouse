@@ -265,10 +265,10 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
         {
             indices.clear();
             UInt32 rank = 0;
-            [[maybe_unused]] UInt32 null_index = 0;
-            for (size_t j = prev_off; j < off; ++j)
+            if constexpr (has_null_map)
             {
-                if constexpr (has_null_map)
+                UInt32 null_index = 0;
+                for (size_t j = prev_off; j < off; ++j)
                 {
                     if ((*null_map)[j])
                     {
@@ -278,18 +278,37 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
                         res_values[j] = null_index;
                         continue;
                     }
+
+                    auto emplace_result = method.emplaceKey(indices, j, pool);
+                    auto idx = emplace_result.getMapped();
+
+                    if (!idx)
+                    {
+                        idx = ++rank;
+                        emplace_result.setMapped(idx);
+                    }
+
+                    res_values[j] = idx;
                 }
-
-                auto emplace_result = method.emplaceKey(indices, j, pool);
-                auto idx = emplace_result.getMapped();
-
-                if (!idx)
-                {
-                    idx = ++rank;
-                    emplace_result.setMapped(idx);
-                }
-
-                res_values[j] = idx;
+            }
+            else
+            {
+                size_t j = prev_off;
+                method.emplaceKeyRange(
+                    indices,
+                    prev_off,
+                    off,
+                    pool,
+                    [&](auto emplace_result)
+                    {
+                        auto idx = emplace_result.getMapped();
+                        if (!idx)
+                        {
+                            idx = ++rank;
+                            emplace_result.setMapped(idx);
+                        }
+                        res_values[j++] = idx;
+                    });
             }
             prev_off = off;
         }
