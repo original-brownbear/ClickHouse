@@ -7,7 +7,6 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTStreamSettings.h>
-#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -519,7 +518,7 @@ std::optional<bool> tryExtractConstantFromConditionNode(const QueryTreeNodePtr &
 
 const Names & getColumnAliasesToRestore(const QueryTreeNodePtr & query_or_union_node)
 {
-    static const Names no_aliases;
+    static constexpr Names no_aliases;
 
     QueryTreeNodePtr current = query_or_union_node;
     while (current)

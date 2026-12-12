@@ -425,7 +425,6 @@ struct ColumnPrice
 };
 
 using ColumnPriceByName = std::unordered_map<String, ColumnPrice>;
-using ColumnPriceByQueryNode = QueryTreeNodePtrWithHashMap<ColumnPrice>;
 
 class ComponentCollectorVisitor : public ConstInDepthQueryTreeVisitor<ComponentCollectorVisitor>
 {

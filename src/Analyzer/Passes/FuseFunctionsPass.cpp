@@ -3,7 +3,6 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 
 #include <Core/Settings.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 

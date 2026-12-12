@@ -142,9 +142,9 @@ public:
         checkStackSize();
 
         /// Only a query or a union node changes the context and the subquery depth.
-        if (auto * query_node = query_tree_node->template as<QueryNode>())
+        if (auto * query_node = query_tree_node->as<QueryNode>())
             visitSubqueryNode(query_tree_node, query_node->getContext());
-        else if (auto * union_node = query_tree_node->template as<UnionNode>())
+        else if (auto * union_node = query_tree_node->as<UnionNode>())
             visitSubqueryNode(query_tree_node, union_node->getContext());
         else
             visitNode(query_tree_node);

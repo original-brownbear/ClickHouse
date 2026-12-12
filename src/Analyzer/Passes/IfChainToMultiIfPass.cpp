@@ -1,6 +1,4 @@
 #include <Analyzer/Passes/IfChainToMultiIfPass.h>
-
-
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>

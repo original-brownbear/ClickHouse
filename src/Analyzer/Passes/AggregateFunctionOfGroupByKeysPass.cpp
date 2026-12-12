@@ -255,7 +255,7 @@ private:
         return adaptor->getFunction()->useDefaultImplementationForLowCardinalityColumns();
     }
 
-    bool aggregationCanBeEliminated(QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & group_by_keys)
+    static bool aggregationCanBeEliminated(QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & group_by_keys)
     {
         if (group_by_keys.empty())
             return false;

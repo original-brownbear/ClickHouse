@@ -117,20 +117,6 @@ bool findInTableExpression(const QueryTreeNodePtr & source, const QueryTreeNodeP
     return false;
 }
 
-void getJoinNodes(QueryTreeNodePtr & join_tree_node, std::vector<JoinNode *> & join_nodes)
-{
-    auto * join_node = join_tree_node->as<JoinNode>();
-    if (!join_node)
-        return;
-
-    if (!isCrossOrComma(join_node->getKind()))
-        return;
-
-    join_nodes.push_back(join_node);
-    getJoinNodes(join_node->getLeftTableExpressionNode(), join_nodes);
-    getJoinNodes(join_node->getRightTableExpressionNode(), join_nodes);
-}
-
 class CrossToInnerJoinVisitor : public InDepthQueryTreeVisitorWithContext<CrossToInnerJoinVisitor>
 {
 public:

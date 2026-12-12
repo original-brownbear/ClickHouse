@@ -5,7 +5,6 @@
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
 
-#include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 
 #include <Parsers/ASTFunction.h>

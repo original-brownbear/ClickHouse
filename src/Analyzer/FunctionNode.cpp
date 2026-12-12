@@ -3,7 +3,6 @@
 #include <Columns/ColumnConst.h>
 
 #include <Common/SipHash.h>
-#include <Common/FieldVisitorToString.h>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>

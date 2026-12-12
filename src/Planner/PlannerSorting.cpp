@@ -2,8 +2,6 @@
 
 #include <Core/Settings.h>
 
-#include <Common/FieldAccurateComparison.h>
-
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeNullable.h>
 
@@ -13,6 +11,7 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/SortNode.h>
 
 #include <Planner/PlannerActionsVisitor.h>

@@ -274,13 +274,11 @@ ReplaceColumnTransformerNode::ReplaceColumnTransformerNode(const std::vector<Rep
 
 QueryTreeNodePtr ReplaceColumnTransformerNode::findReplacementExpression(const std::string & expression_name)
 {
-    auto it = std::find(replacements_names.begin(), replacements_names.end(), expression_name);
+    const auto it = std::ranges::find(replacements_names, expression_name);
     if (it == replacements_names.end())
         return {};
 
-    size_t replacement_index = it - replacements_names.begin();
-    auto & replacement_expressions_nodes = getReplacements().getNodes();
-    return replacement_expressions_nodes[replacement_index];
+    return getReplacements().getNodes()[it - replacements_names.begin()];
 }
 
 void ReplaceColumnTransformerNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const

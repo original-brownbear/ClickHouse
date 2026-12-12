@@ -7,7 +7,6 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/IdentifierNode.h>
-#include <Analyzer/inlineMaterializedCTEIfNeeded.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Analyzer/InterpolateNode.h>
 #include <Analyzer/JoinNode.h>
@@ -16,9 +15,7 @@
 #include <Analyzer/Passes/IfConstantConditionPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
-#include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/RecursiveCTE.h>
-#include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
@@ -56,7 +53,6 @@
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -75,10 +71,10 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
+#include <Interpreters/GetAggregatesVisitor.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -89,13 +85,13 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageView.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/StorageMaterializedView.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <base/scope_guard.h>
-#include <base/Decimal_fwd.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
 
@@ -162,6 +158,8 @@ namespace ErrorCodes
     extern const int EMPTY_LIST_OF_COLUMNS_QUERIED;
     extern const int TOO_DEEP_SUBQUERIES;
     extern const int ILLEGAL_FINAL;
+    extern const int ILLEGAL_PREWHERE;
+    extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
     extern const int ILLEGAL_STREAM;
     extern const int SAMPLING_NOT_SUPPORTED;
     extern const int SUPPORT_IS_DISABLED;
@@ -174,6 +172,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int UNEXPECTED_EXPRESSION;
     extern const int SYNTAX_ERROR;
+    extern const int NOT_AN_AGGREGATE;
 }
 
 namespace
@@ -438,6 +437,367 @@ void QueryAnalyzer::applyRootScopeRestrictions(const QueryTreeNodePtr & node, Id
         query_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
     else if (auto * union_node = node->as<UnionNode>())
         union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
+}
+
+using ReusedMaterializedCTEs = std::unordered_set<MaterializedCTEPtr>;
+namespace {
+struct MergeKey
+{
+    std::string cte_name;
+    IQueryTreeNode::Hash subquery_hash;
+
+    bool operator==(const MergeKey &) const = default;
+};
+
+    struct MergeKeyHash
+    {
+        size_t operator()(const MergeKey & key) const
+        {
+            SipHash hash;
+            hash.update(key.cte_name);
+            hash.update(key.subquery_hash.low64);
+            hash.update(key.subquery_hash.high64);
+            return hash.get64();
+        }
+    };
+}
+
+using MaterializedCTEUseCount = std::unordered_map<MaterializedCTEPtr, size_t>;
+
+/// A `MATERIALIZED` CTE referenced from multiple `UNION` branches is duplicated: `ApplyWithGlobalVisitor`
+/// clones `WITH` definitions into each branch's AST, so the analyzer creates one `TableNode` +
+/// one `MaterializedCTE` (fresh random `temporary_table_name`) per branch. This pass merges such
+/// duplicates back into a single canonical `MaterializedCTE` (keyed by CTE name + subquery hash),
+/// so that the second stage below can correctly detect reuse and materialize the CTE only once.
+///
+/// Single post-order pass over the whole tree. Returns the per-`MaterializedCTEPtr` use-count map;
+/// an empty map means no materialized CTEs are present (driver fast-exits).
+static MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    /// Quirk: `UnionNode::updateTreeHashImpl`/`isEqualImpl` ignore `CompareOptions` entirely and
+    /// always hash/compare `is_cte`, `cte_name`, `is_materialized`; `QueryNode::updateTreeHashImpl`
+    /// hashes `is_materialized` unconditionally too (see `src/Analyzer/UnionNode.cpp`). Harmless
+    /// here: the hash and `isEqual` below stay consistent with each other, and merge candidates are
+    /// clones of the same `WITH` definition, so they already share those flags.
+    constexpr auto compare_options = IQueryTreeNode::CompareOptions{.compare_aliases = true, .ignore_cte = true};
+
+    std::unordered_map<MergeKey, std::vector<TableNode *>, MergeKeyHash> canonical_ctes;  /// vector defends hash collisions
+    MaterializedCTEUseCount use_count;
+
+    traverseQueryTree(node, Everything{}, NoOp{},
+    /// Act on LEAVE: nested materialized CTE TableNodes inside the subquery are already
+    /// merged, so temporary table names inside the subquery are canonical and its hash
+    /// is stable across UNION-branch clones.
+    [&](const QueryTreeNodePtr & current_node)
+    {
+        auto * table_node = current_node->as<TableNode>();
+        if (!table_node || !table_node->getMaterializedCTE())
+            return;
+
+        /// Non-definition-bearing occurrences (no subquery child) merely inherited their
+        /// `MaterializedCTE` from an already-materialized `StorageMemory` looked up by ordinary
+        /// table resolution (see `TableNode`'s `extractCTE`) -- e.g. a nested re-resolve of a
+        /// shard-local plan for a `Distributed` table, where the CTE's temporary table name was
+        /// already substituted in place of the original CTE reference. Such occurrences are not
+        /// CTE reference sites: they must not count towards reuse detection or be considered as
+        /// merge candidates/canonicals, or an already-registered external table would be
+        /// re-registered and throw `TABLE_ALREADY_EXISTS`.
+        if (!table_node->isMaterializedCTE())
+            return;
+
+        const auto & subquery = table_node->getMaterializedCTESubquery();
+        MergeKey key{table_node->getMaterializedCTE()->cte_name, subquery->getTreeHash(compare_options)};
+
+        auto & candidates = canonical_ctes[key];
+        TableNode * canonical = nullptr;
+        for (auto * candidate : candidates)
+        {
+            /// A candidate qualifies only if the subqueries are structurally equal AND the
+            /// canonical's storage schema matches this node's projection. A schema mismatch
+            /// (should be impossible past the isEqual gate) must not throw here - the node
+            /// simply stays a separate materialization.
+            if (subquery->isEqual(*candidate->getMaterializedCTESubquery(), compare_options)
+                && verifyMaterializedCTESubqueryMatchesStorage(
+                    subquery,
+                    candidate->getMaterializedCTE()->storage,
+                    context,
+                    candidate->getMaterializedCTE()->cte_name,
+                    node /*scope_node, used only in the throwing path*/,
+                    false /*throw_on_mismatch*/))
+            {
+                canonical = candidate;
+                break;
+            }
+        }
+
+        if (!canonical)
+            candidates.push_back(table_node);                      /// first encountered = canonical (deterministic)
+        else if (canonical->getMaterializedCTE() != table_node->getMaterializedCTE())
+            table_node->adoptMaterializedCTE(canonical->getMaterializedCTE(), context);
+        /// same pointer already (in-branch repeat) -> merge is a no-op
+
+        /// Count AFTER adoption so in-branch shared-pointer repeats and cross-branch
+        /// merged repeats both accumulate on the canonical pointer.
+        ++use_count[table_node->getMaterializedCTE()];
+    });
+
+    return use_count;
+}
+
+namespace {
+class InlineMaterializedCTEsVisitor : public InDepthQueryTreeVisitorWithContext<InlineMaterializedCTEsVisitor> {
+    using Base = InDepthQueryTreeVisitorWithContext<InlineMaterializedCTEsVisitor>;
+
+public:
+    explicit InlineMaterializedCTEsVisitor(const ReusedMaterializedCTEs &reused_materialized_cte_,
+                                           ContextPtr context_)
+        : Base(std::move(context_))
+          , reused_materialized_cte(reused_materialized_cte_) {
+    }
+
+    void enterImpl(QueryTreeNodePtr &node) {
+        if (auto *table_node = node->as<TableNode>()) {
+            if (table_node->isMaterializedCTE()) {
+                const auto &materialized_cte = table_node->getMaterializedCTE();
+                if (!reused_materialized_cte.contains(materialized_cte)) {
+                    /// If the materialized CTE is not reused, we can inline it and remove the temporary table from the context.
+                    /// If table is not removed from Context, it would cause an exception in distributed queries,
+                    /// because the temporary table would already exist in the Context
+                    /// and there would be an attempt to read it to send the temporary table to remote servers.
+                    getContext()->getQueryContext()->removeExternalTable(table_node->getTemporaryTableName());
+                    replacement_map.emplace(
+                        table_node,
+                        static_pointer_cast<ITableExpressionNode>(table_node->getMaterializedCTESubquery()));
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] const IQueryTreeNode::ReplacementMap &getReplacementMap() const {
+        return replacement_map;
+    }
+
+private:
+    const ReusedMaterializedCTEs &reused_materialized_cte;
+    IQueryTreeNode::ReplacementMap replacement_map;
+};
+}
+
+static void inlineMaterializedCTEIfNeeded(QueryTreeNodePtr & node, ContextPtr context)
+{
+    auto use_count = mergeDuplicateMaterializedCTEs(node, context);
+
+    /// Fast exit: no materialized CTEs in the query -> nothing to register or inline,
+    /// skip the second traversal and cloneAndReplace entirely.
+    if (use_count.empty())
+        return;
+
+    /// A CTE with a single static reference site is inlined, unless that site is inside a recursive member
+    /// of a recursive CTE: `RecursiveCTESource` re-executes the recursive members once per recursion step,
+    /// so the snapshot must be kept to be evaluated once (see `QueryAnalyzer::resolveUnion`).
+    ReusedMaterializedCTEs reused_materialized_cte;
+    for (const auto & [materialized_cte, count] : use_count)
+        if (count >= 2 || materialized_cte->is_referenced_from_recursive_cte_member)
+            reused_materialized_cte.insert(materialized_cte);
+
+    if (context->hasQueryContext())
+    {
+        /// Register reused Materialized CTEs as external tables.
+        /// Skip CTEs whose holder was already extracted: `inlineViewSubqueryIfNeeded` runs a
+        /// nested QueryAnalyzer::resolve on the view subtree, which registers the view's
+        /// reused CTEs before the outer resolve reaches this point again.
+        auto query_context = context->getQueryContext();
+        for (const auto & materialized_cte : reused_materialized_cte)
+            if (materialized_cte->table_holder.has_value())
+                query_context->addExternalTable(materialized_cte->temporary_table_name, materialized_cte->extractTableHolder());
+    }
+    else
+    {
+        reused_materialized_cte.clear();
+    }
+
+    InlineMaterializedCTEsVisitor visitor(reused_materialized_cte, std::move(context));
+    visitor.visit(node);
+
+    if (const auto & replacement_map = visitor.getReplacementMap(); !replacement_map.empty())
+        node = node->cloneAndReplace(replacement_map);
+}
+
+
+/// Whether reading this table reaches a remote table. A `VIEW` is an opaque `TABLE` node at this
+/// point - the analyzer expands it later, inside `StorageView::read` - so its own `isRemote` says
+/// nothing about what it reads. Follow the referential dependencies the catalog records for such a
+/// table instead. Without this, a correlated subquery over a view of a `Distributed` table passed the
+/// check below and then broke a planner invariant (`Column identifier ... is already registered`,
+/// a `LOGICAL_ERROR` that aborts a debug build) instead of being refused.
+///
+/// Not every remote read is reachable this way: `DDLDependencyVisitor` records no dependency for the
+/// `remote` and `cluster` table functions, so a view over those stays invisible here, exactly as it
+/// is today. Those spellings execute rather than being refused, so nothing regresses.
+static bool readsFromRemoteTable(
+    const StoragePtr &storage,
+    const StorageID &table_id,
+    const ContextPtr &context,
+    std::unordered_set<String> &visited,
+    size_t depth) {
+    static constexpr size_t max_dependency_depth = 16;
+
+    if (!storage)
+        return false;
+
+    if (storage->isRemote())
+        return true;
+
+    if (!context || depth >= max_dependency_depth)
+        return false;
+
+    /// A cycle in the graph would otherwise be bounded only by the depth cap, and every `Merge` level
+    /// iterates over databases. A storage produced by a table function may not be in the catalog and then
+    /// has nothing to key on; the depth cap still bounds those.
+    if (!table_id.table_name.empty() && !visited.insert(table_id.getFullTableName()).second)
+        return false;
+
+    StoragePtr nested_storage = unwrapStorageProxy(storage);
+
+    /// Reading a materialized view only ever reads its target table, so follow that target rather than the
+    /// referential dependencies: those also include the `SELECT` source, which is read at insert time only,
+    /// and following it would refuse a materialized view with a `Distributed` source and a local target - a
+    /// query that works. `StorageMaterializedView::isRemote`, checked above, only asks the target about
+    /// itself, which misses a target that is itself a view over a `Distributed` table.
+    if (const auto *materialized_view = nested_storage->as<StorageMaterializedView>())
+        return readsFromRemoteTable(
+            materialized_view->tryGetTargetTable(), materialized_view->getTargetTableId(), context, visited, depth + 1);
+
+    /// `Merge` matches its source tables by a pattern resolved at read time, so the catalog records no
+    /// referential dependency for it. `StorageMerge::isRemote`, checked above, asks every matched source
+    /// only about itself, which misses a source that is a view over a `Distributed` table. Walk the
+    /// currently matched sources instead.
+    if (const auto *storage_merge = nested_storage->as<StorageMerge>()) {
+        return storage_merge->hasChildTable([&](const StoragePtr &source) {
+            return readsFromRemoteTable(source, source->getStorageID(), context, visited, depth + 1);
+        });
+    }
+
+    if (!(nested_storage->isView() || nested_storage->readsFromOtherTables()))
+        return false;
+
+    /// A table function such as `view(SELECT ...)` also wraps a `StorageView`, but it is not in the catalog,
+    /// so there are no dependencies to follow.
+    if (table_id.table_name.empty())
+        return false;
+
+    for (const auto &dependency: DatabaseCatalog::instance().getReferentialDependencies(table_id)) {
+        auto dependency_storage = DatabaseCatalog::instance().tryGetTable(dependency, context);
+        if (readsFromRemoteTable(dependency_storage, dependency, context, visited, depth + 1))
+            return true;
+    }
+
+    return false;
+}
+
+
+/// Whether a table's own storage is local but reading it reads other tables, so what it reaches has to
+/// be resolved through the catalog's dependency graph.
+///
+/// A table in a database with `lazy_load_tables`, and a permanent table created `AS` a table function
+/// (`CREATE TABLE t AS view(SELECT ...)`), is attached as a `StorageProxy` around the real storage.
+/// A proxy forwards `isRemote` and `readsFromOtherTables` but not its type, and the look-throughs in
+/// `readsFromRemoteTable` are keyed on the concrete storage - so a lazily loaded `Merge` would fall
+/// through to the dependency walk, which records nothing for `Merge`. `StorageTableFunctionProxy` is
+/// worse still: it reports `isView() == false` outright, and the `StorageView` it wraps answers the
+/// `IStorage` default `readsFromOtherTables() == false`, so neither predicate recognizes such a table
+/// as opaque unless the proxy is resolved first. Resolving it costs nothing at every call site below:
+/// each one is reached only after an `isRemote` call, which already materialized it.
+static bool isOpaqueTable(const StoragePtr &storage) {
+    auto nested_storage = unwrapStorageProxy(storage);
+    return nested_storage && (nested_storage->isView() || nested_storage->readsFromOtherTables());
+}
+
+/**
+ * Validate that correlated subqueries do not present in the context of distributed query.
+ */
+static void validateCorrelatedSubqueries(const QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    bool has_remote = false;
+    bool has_correlated_subquery = false;
+    QueryTreeNodes nodes_to_process = { node };
+
+    /// Tables whose own storage is local but that read from other tables. Resolving what they reach
+    /// takes the catalog's dependency graph, so it is deferred to the end and only done when the query
+    /// actually has a correlated subquery.
+    std::vector<std::pair<StoragePtr, StorageID>> opaque_tables;
+
+    while (!nodes_to_process.empty())
+    {
+        auto current_node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        switch (current_node->getNodeType())
+        {
+            case QueryTreeNodeType::QUERY:
+            {
+                auto & query_node = current_node->as<QueryNode &>();
+                if (query_node.isCorrelated())
+                    has_correlated_subquery = true;
+                break;
+            }
+            case QueryTreeNodeType::UNION:
+            {
+                auto & union_node = current_node->as<UnionNode &>();
+                if (union_node.isCorrelated())
+                    has_correlated_subquery = true;
+                break;
+            }
+            case QueryTreeNodeType::TABLE:
+            {
+                auto & table_node = current_node->as<TableNode &>();
+                const auto & storage = table_node.getStorage();
+                if (storage && storage->isRemote())
+                    has_remote = true;
+                else if (storage && isOpaqueTable(storage))
+                    opaque_tables.emplace_back(storage, table_node.getStorageID());
+                break;
+            }
+            case QueryTreeNodeType::TABLE_FUNCTION:
+            {
+                auto & table_function_node = current_node->as<TableFunctionNode &>();
+                const auto & storage = table_function_node.getStorage();
+                if (storage && storage->isRemote())
+                    has_remote = true;
+                /// A parameterized view is resolved as a `TableFunctionNode` wrapping the real `StorageView`,
+                /// not as a `TableNode`, so it needs the same look-through as an ordinary view. The `merge`
+                /// table function arrives the same way.
+                else if (storage && isOpaqueTable(storage))
+                    opaque_tables.emplace_back(storage, table_function_node.getStorageID());
+                break;
+            }
+            default:
+                break;
+        }
+
+        if (has_remote && has_correlated_subquery)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Correlated subqueries are not supported with remote tables. In query {}",
+                node->formatASTForErrorMessage());
+
+        for (const auto & child : current_node->getChildren())
+        {
+            if (child)
+                nodes_to_process.push_back(child);
+        }
+    }
+
+    if (!has_correlated_subquery)
+        return;
+
+    for (const auto & [storage, storage_id] : opaque_tables)
+    {
+        std::unordered_set<String> visited;
+        if (readsFromRemoteTable(storage, storage_id, context, visited, 0))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Correlated subqueries are not supported with remote tables. In query {}",
+                node->formatASTForErrorMessage());
+    }
 }
 
 void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context)
@@ -1860,6 +2220,27 @@ static void correctColumnExpressionType(ColumnNode & column_node, const ContextP
     if (column_node.getColumnType()->getName() == column_expression->getResultType()->getName())
         return;
     column_expression = buildCastFunction(column_expression, column_node.getColumnType(), context, true);
+}
+
+static void validateSubqueryDepth(const QueryTreeNodePtr &node, size_t initial_subquery_depth,
+                                  size_t max_subquery_depth) {
+    if (!max_subquery_depth)
+        return;
+
+    size_t current_depth = initial_subquery_depth;
+
+    traverseQueryTree(node, Everything{},
+                      [&current_depth, max_subquery_depth](auto &current_node) {
+                          if (current_node->getNodeType() == QueryTreeNodeType::QUERY)
+                              ++current_depth;
+                          if (current_depth > max_subquery_depth)
+                              throw Exception(ErrorCodes::TOO_DEEP_SUBQUERIES, "Too deep subqueries. Maximum: {}",
+                                              max_subquery_depth);
+                      },
+                      [&current_depth](const QueryTreeNodePtr &current_node) {
+                          if (current_node->getNodeType() == QueryTreeNodeType::QUERY)
+                              --current_depth;
+                      });
 }
 
 /** Resolve identifier in scope.
@@ -4048,6 +4429,15 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     return result_projection_names;
 }
 
+
+/**
+ * Validate data types of GROUP BY key.
+ */
+static void validateGroupByKeyType(const DataTypePtr &group_by_key_type, const IdentifierResolveScope &scope) {
+    validateGroupByKeyType(group_by_key_type,
+                           scope.context->getSettingsRef()[Setting::allow_suspicious_types_in_group_by]);
+}
+
 /** Resolve window function window node.
   *
   * Node can be identifier or window node.
@@ -4290,6 +4680,65 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
     auto result_projection_names = resolveExpressionNode(lambda_to_resolve.getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
     return result_projection_names;
+}
+
+/** Validate tree size. If size of tree is greater than max size throws exception.
+ * Additionally for each node in tree, update node to tree size map.
+ */
+static void validateTreeSize(const QueryTreeNodePtr &node,
+                      size_t max_size,
+                      std::unordered_map<QueryTreeNodePtr, size_t> &node_to_tree_size) {
+    size_t tree_size = 0;
+    std::vector<std::pair<QueryTreeNodePtr, bool> > nodes_to_process;
+    nodes_to_process.emplace_back(node, false);
+
+    while (!nodes_to_process.empty()) {
+        const auto [node_to_process, processed_children] = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (processed_children) {
+            ++tree_size;
+
+            size_t subtree_size = 1;
+            for (const auto &node_to_process_child: node_to_process->getChildren()) {
+                if (!node_to_process_child)
+                    continue;
+
+                subtree_size += node_to_tree_size[node_to_process_child];
+            }
+
+            auto *constant_node = node_to_process->as<ConstantNode>();
+            if (constant_node && constant_node->hasSourceExpression())
+                subtree_size += node_to_tree_size[constant_node->getSourceExpression()];
+
+            node_to_tree_size.emplace(node_to_process, subtree_size);
+            continue;
+        }
+
+        auto node_to_size_it = node_to_tree_size.find(node_to_process);
+        if (node_to_size_it != node_to_tree_size.end()) {
+            tree_size += node_to_size_it->second;
+            continue;
+        }
+
+        nodes_to_process.emplace_back(node_to_process, true);
+
+        for (const auto &node_to_process_child: node_to_process->getChildren()) {
+            if (!node_to_process_child)
+                continue;
+
+            nodes_to_process.emplace_back(node_to_process_child, false);
+        }
+
+        auto *constant_node = node_to_process->as<ConstantNode>();
+        if (constant_node && constant_node->hasSourceExpression())
+            nodes_to_process.emplace_back(constant_node->getSourceExpression(), false);
+    }
+
+    if (tree_size > max_size)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Query tree is too big. Maximum: {}",
+                        max_size);
 }
 
 /** Resolve expression node.
@@ -4964,6 +5413,26 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
     return result_projection_names;
 }
 
+static void validateSortingKeyType(const DataTypePtr &sorting_key_type, const IdentifierResolveScope &scope) {
+    auto check = [&](const IDataType &type) {
+        if (!scope.context->getSettingsRef()[Setting::allow_suspicious_types_in_order_by] && (
+                isDynamic(type) || isVariant(type)))
+            throw Exception(
+                ErrorCodes::ILLEGAL_COLUMN,
+                "Data types Variant/Dynamic are not allowed in ORDER BY keys, because it can lead to unexpected results. "
+                "Consider using a subcolumn with a specific data type instead (for example 'column.Int64' or 'json.some.path.:Int64' if "
+                "its a JSON path subcolumn) or casting this column to a specific data type. "
+                "Set setting allow_suspicious_types_in_order_by = 1 in order to allow it");
+
+        if (!type.isComparable())
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                            "Data type {} is not allowed in ORDER BY keys, because its values are not comparable",
+                            type.getName());
+    };
+
+    forEachInTypeTree(*sorting_key_type, check);
+}
+
 /** Resolve expression node list.
   * If expression is CTE subquery node it is skipped.
   * If expression is resolved in list, it is flattened into initial node list.
@@ -5173,25 +5642,6 @@ ProjectionNames QueryAnalyzer::resolveSortNodeList(QueryTreeNodePtr & sort_node_
     }
 
     return result_projection_names;
-}
-
-void QueryAnalyzer::validateSortingKeyType(const DataTypePtr & sorting_key_type, const IdentifierResolveScope & scope) const
-{
-    auto check = [&](const IDataType & type)
-    {
-        if (!scope.context->getSettingsRef()[Setting::allow_suspicious_types_in_order_by] && (isDynamic(type) || isVariant(type)))
-            throw Exception(
-                ErrorCodes::ILLEGAL_COLUMN,
-                "Data types Variant/Dynamic are not allowed in ORDER BY keys, because it can lead to unexpected results. "
-                "Consider using a subcolumn with a specific data type instead (for example 'column.Int64' or 'json.some.path.:Int64' if "
-                "its a JSON path subcolumn) or casting this column to a specific data type. "
-                "Set setting allow_suspicious_types_in_order_by = 1 in order to allow it");
-
-        if (!type.isComparable())
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Data type {} is not allowed in ORDER BY keys, because its values are not comparable", type.getName());
-    };
-
-    forEachInTypeTree(*sorting_key_type, check);
 }
 
 namespace
@@ -5821,11 +6271,36 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
     }
 }
 
-/** Validate data types of GROUP BY key.
-  */
-void QueryAnalyzer::validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const
-{
-    DB::validateGroupByKeyType(group_by_key_type, scope.context->getSettingsRef()[Setting::allow_suspicious_types_in_group_by]);
+/// throws on arrayJoin that the step runs itself: outside aggregate and window functions and outside the ready columns
+static void assertNoArrayJoinOutside(const QueryTreeNodePtr &node,
+                                     const std::vector<QueryTreeNodePtr> &ready_columns,
+                                     int exception_code,
+                                     std::string_view exception_place_message) {
+    QueryTreeNodePtrWithHashIgnoreAliasesSet ready(ready_columns.begin(), ready_columns.end());
+    QueryTreeNodes nodes_to_process{node};
+    while (!nodes_to_process.empty()) {
+        auto current = std::move(nodes_to_process.back());
+        nodes_to_process.pop_back();
+        if (!current || ready.contains(current))
+            continue;
+
+        auto node_type = current->getNodeType();
+        if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+            continue;
+
+        if (const auto *function_node = current->as<FunctionNode>()) {
+            /// the query computes arguments of an aggregate or window function before the step
+            if (function_node->isAggregationCall() || function_node->isWindowCall())
+                continue;
+            if (function_node->getFunctionName() == "arrayJoin")
+                throw Exception(exception_code,
+                                "ARRAY JOIN function {} is found {} in query",
+                                function_node->formatASTForErrorMessage(),
+                                exception_place_message);
+        }
+
+        nodes_to_process.append_range(current->getChildren());
+    }
 }
 
 /** Resolve interpolate columns nodes list.
@@ -8239,14 +8714,14 @@ HavingConjunctMoveAction classifyHavingConjunctForMove(const QueryTreeNodePtr & 
         if (current_type == QueryTreeNodeType::QUERY || current_type == QueryTreeNodeType::UNION)
             continue;
 
-        if (auto * function_node = current->as<FunctionNode>())
+        if (const auto * function_node = current->as<FunctionNode>())
         {
             if (function_node->isWindowCall())
                 return HavingConjunctMoveAction::AbortRewrite;
 
             if (function_node->isOrdinaryCall())
             {
-                if (auto function_base = function_node->getFunction())
+                if (const auto & function_base = function_node->getFunction())
                 {
                     if (function_base->isStateful())
                         return HavingConjunctMoveAction::AbortRewrite;
@@ -8332,9 +8807,7 @@ void tryMoveNonAggregateHavingPredicatesToWhere(const QueryTreeNodePtr & query_n
                     worklist.push_back(*it);
             }
             else
-            {
                 conjuncts.push_back(std::move(current));
-            }
         }
     }
 
@@ -8388,6 +8861,413 @@ void tryMoveNonAggregateHavingPredicatesToWhere(const QueryTreeNodePtr & query_n
         new_where_args.push_back(std::move(moved));
 
     query_node_typed.getWhere() = build_and(std::move(new_where_args));
+}
+
+class ValidateGroupByColumnsVisitor : public ConstInDepthQueryTreeVisitor<ValidateGroupByColumnsVisitor> {
+public:
+    explicit ValidateGroupByColumnsVisitor(
+        const QueryTreeNodes &group_by_keys_nodes_,
+        const QueryTreeNodes &original_group_by_keys_nodes_,
+        const QueryTreeNodePtr &query_node_)
+        : group_by_keys_nodes(group_by_keys_nodes_)
+          , original_group_by_keys_nodes(original_group_by_keys_nodes_)
+          , query_node(query_node_) {
+    }
+
+    void visitImpl(const QueryTreeNodePtr &node) {
+        auto query_tree_node_type = node->getNodeType();
+        if (query_tree_node_type == QueryTreeNodeType::CONSTANT ||
+            query_tree_node_type == QueryTreeNodeType::SORT ||
+            query_tree_node_type == QueryTreeNodeType::INTERPOLATE)
+            return;
+
+        if (nodeIsAggregateFunctionOrInGroupByKeys(node))
+            return;
+
+        auto *function_node = node->as<FunctionNode>();
+        if (function_node && function_node->getFunctionName() == "grouping") {
+            auto &grouping_function_arguments_nodes = function_node->getArguments().getNodes();
+            for (auto &grouping_function_arguments_node: grouping_function_arguments_nodes) {
+                bool found_argument_in_group_by_keys = false;
+
+                /// Arguments of the `grouping` function only identify GROUP BY keys, so they are
+                /// not converted to Nullable when `group_by_use_nulls` is enabled and must be
+                /// compared with the keys in their original form.
+                for (const auto &group_by_key_node: original_group_by_keys_nodes) {
+                    if (compareGroupByKeys(grouping_function_arguments_node, group_by_key_node)) {
+                        found_argument_in_group_by_keys = true;
+                        break;
+                    }
+                }
+
+                if (!found_argument_in_group_by_keys)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                    "GROUPING function argument {} is not in GROUP BY keys. In query {}",
+                                    grouping_function_arguments_node->formatASTForErrorMessage(),
+                                    query_node->formatASTForErrorMessage());
+            }
+
+            return;
+        }
+
+        auto *column_node = node->as<ColumnNode>();
+        if (!column_node)
+            return;
+
+        auto column_node_source = column_node->getColumnSource();
+        if (column_node_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
+            return;
+        if (column_node_source->getNodeType() == QueryTreeNodeType::INTERPOLATE)
+            return;
+
+        throw Exception(ErrorCodes::NOT_AN_AGGREGATE,
+                        "Column '{}' is not under aggregate function and not in GROUP BY keys. In query {}",
+                        column_node->formatConvertedASTForErrorMessage(),
+                        query_node->formatASTForErrorMessage());
+    }
+
+    bool needChildVisit(const QueryTreeNodePtr &parent_node, const QueryTreeNodePtr &child_node) {
+        /// A subquery is validated in its own scope; only the columns of this query that it uses are checked here.
+        if (auto *parent_query_node = parent_node->as<QueryNode>())
+            return child_node == parent_query_node->getCorrelatedColumnsNode();
+
+        /// Arguments of the `grouping` function are validated in visitImpl against the keys
+        /// in the original form. They must not be visited as ordinary expressions: when
+        /// `group_by_use_nulls` is enabled, they are not converted to Nullable and would not
+        /// match the converted GROUP BY keys.
+        if (auto *parent_function_node = parent_node->as<FunctionNode>())
+            if (parent_function_node->getFunctionName() == "grouping")
+                return false;
+
+        if (nodeIsAggregateFunctionOrInGroupByKeys(parent_node))
+            return false;
+
+        auto child_node_type = child_node->getNodeType();
+        return !(child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION);
+    }
+
+private:
+
+    [[nodiscard]] bool nodeIsAggregateFunctionOrInGroupByKeys(const QueryTreeNodePtr &node) const {
+        if (auto *function_node = node->as<FunctionNode>())
+            if (function_node->isAggregationCall())
+                return true;
+
+        for (const auto &group_by_key_node: group_by_keys_nodes) {
+            if (compareGroupByKeys(node, group_by_key_node))
+                return true;
+        }
+
+        return false;
+    }
+
+    const QueryTreeNodes &group_by_keys_nodes;
+    const QueryTreeNodes &original_group_by_keys_nodes;
+    const QueryTreeNodePtr &query_node;
+};
+
+struct AggregatesValidationParams {
+    bool group_by_use_nulls = false;
+};
+
+/** Assert that there are no GROUPING function nodes in node children.
+ * Do not visit subqueries.
+ */
+void assertNoGroupingFunctionNodes(const QueryTreeNodePtr &node,
+                                   const String &assert_no_grouping_function_place_message) {
+    assertNoFunctionNodes(node, "grouping", ErrorCodes::ILLEGAL_AGGREGATION, "GROUPING",
+                          assert_no_grouping_function_place_message);
+}
+
+/** Validate aggregates in query node.
+  *
+  * 1. Check that there are no aggregate functions and GROUPING function in JOIN TREE, WHERE, PREWHERE, in another aggregate functions.
+  * 2. Check that there are no window functions in JOIN TREE, WHERE, PREWHERE, HAVING, WINDOW, inside another aggregate function,
+  * inside window function arguments, inside window function window definition.
+  * 3. Check that there are no columns that are not specified in GROUP BY keys in HAVING, ORDER BY, PROJECTION.
+  * 4. Check that there are no GROUPING functions that have arguments that are not specified in GROUP BY keys in HAVING, ORDER BY,
+  * PROJECTION.
+  * 5. Throws exception if there is GROUPING SETS or ROLLUP or CUBE or WITH TOTALS without aggregation.
+  */
+void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidationParams params)
+{
+    const auto & query_node_typed = query_node->as<QueryNode &>();
+
+    assertNoAggregateFunctionNodes(query_node_typed.getJoinTreeNode(), "in JOIN TREE");
+    assertNoGroupingFunctionNodes(query_node_typed.getJoinTreeNode(), "in JOIN TREE");
+    assertNoWindowFunctionNodes(query_node_typed.getJoinTreeNode(), "in JOIN TREE");
+
+    /// `SELECT count() AS c FROM t WHERE c > 1` is the common shape: the alias is expanded before this
+    /// check, so the user is told about an aggregate in WHERE that they never wrote. Name the clause that
+    /// does accept it. The text is shared with the old analyzer's copy of the check.
+    static const String use_having_hint = AGGREGATE_IN_WHERE_HINT;
+
+    if (query_node_typed.hasWhere())
+    {
+        assertNoAggregateFunctionNodes(query_node_typed.getWhere(), "in WHERE", use_having_hint);
+        assertNoGroupingFunctionNodes(query_node_typed.getWhere(), "in WHERE");
+        assertNoWindowFunctionNodes(query_node_typed.getWhere(), "in WHERE");
+    }
+
+    if (query_node_typed.hasPrewhere())
+    {
+        assertNoAggregateFunctionNodes(query_node_typed.getPrewhere(), "in PREWHERE", use_having_hint);
+        assertNoGroupingFunctionNodes(query_node_typed.getPrewhere(), "in PREWHERE");
+        assertNoWindowFunctionNodes(query_node_typed.getPrewhere(), "in PREWHERE");
+    }
+
+    if (query_node_typed.hasHaving())
+        assertNoWindowFunctionNodes(query_node_typed.getHaving(), "in HAVING");
+
+    if (query_node_typed.hasWindow())
+        assertNoWindowFunctionNodes(query_node_typed.getWindowNode(), "in WINDOW");
+
+    QueryTreeNodes aggregate_function_nodes;
+    QueryTreeNodes window_function_nodes;
+
+    collectAggregateFunctionNodes(query_node, aggregate_function_nodes);
+    collectWindowFunctionNodes(query_node, window_function_nodes);
+
+    if (query_node_typed.hasGroupBy())
+    {
+        assertNoAggregateFunctionNodes(query_node_typed.getGroupByNode(), "in GROUP BY");
+        assertNoGroupingFunctionNodes(query_node_typed.getGroupByNode(), "in GROUP BY");
+        assertNoWindowFunctionNodes(query_node_typed.getGroupByNode(), "in GROUP BY");
+    }
+
+    for (auto & aggregate_function_node : aggregate_function_nodes)
+    {
+        auto & aggregate_function_node_typed = aggregate_function_node->as<FunctionNode &>();
+
+        assertNoAggregateFunctionNodes(aggregate_function_node_typed.getArgumentsNode(), "inside another aggregate function");
+        assertNoGroupingFunctionNodes(aggregate_function_node_typed.getArgumentsNode(), "inside another aggregate function");
+        assertNoWindowFunctionNodes(aggregate_function_node_typed.getArgumentsNode(), "inside an aggregate function");
+    }
+
+    for (auto & window_function_node : window_function_nodes)
+    {
+        auto & window_function_node_typed = window_function_node->as<FunctionNode &>();
+        assertNoWindowFunctionNodes(window_function_node_typed.getArgumentsNode(), "inside another window function");
+
+        if (query_node_typed.hasWindow())
+            assertNoWindowFunctionNodes(window_function_node_typed.getWindowNode(), "inside window definition");
+    }
+
+    /// GROUP BY keys in the form in which expressions equal to them appear in the query tree
+    /// (converted to Nullable when `group_by_use_nulls` is enabled), and in the original form
+    /// (for `grouping` function arguments, which are never converted).
+    QueryTreeNodes group_by_keys_nodes;
+    QueryTreeNodes original_group_by_keys_nodes;
+    group_by_keys_nodes.reserve(query_node_typed.getGroupBy().getNodes().size());
+    original_group_by_keys_nodes.reserve(query_node_typed.getGroupBy().getNodes().size());
+
+    for (const auto & node : query_node_typed.getGroupBy().getNodes())
+    {
+        if (query_node_typed.isGroupByWithGroupingSets())
+        {
+            auto & grouping_set_keys = node->as<ListNode &>();
+            for (auto & grouping_set_key : grouping_set_keys.getNodes())
+            {
+                original_group_by_keys_nodes.push_back(grouping_set_key);
+                group_by_keys_nodes.push_back(grouping_set_key->clone());
+                if (params.group_by_use_nulls)
+                    group_by_keys_nodes.back()->convertToNullable();
+            }
+        }
+        else
+        {
+            original_group_by_keys_nodes.push_back(node);
+            group_by_keys_nodes.push_back(node->clone());
+            if (params.group_by_use_nulls)
+                group_by_keys_nodes.back()->convertToNullable();
+        }
+    }
+
+    if (query_node_typed.getGroupBy().getNodes().empty())
+    {
+        if (query_node_typed.hasHaving())
+            assertNoGroupingFunctionNodes(query_node_typed.getHaving(), "in HAVING without GROUP BY");
+
+        if (query_node_typed.hasOrderBy())
+            assertNoGroupingFunctionNodes(query_node_typed.getOrderByNode(), "in ORDER BY without GROUP BY");
+
+        assertNoGroupingFunctionNodes(query_node_typed.getProjectionNode(), "in SELECT without GROUP BY");
+    }
+
+    bool has_aggregation = !query_node_typed.getGroupBy().getNodes().empty() || !aggregate_function_nodes.empty();
+
+    if (has_aggregation)
+    {
+        ValidateGroupByColumnsVisitor validate_group_by_columns_visitor(group_by_keys_nodes, original_group_by_keys_nodes, query_node);
+
+        if (query_node_typed.hasHaving())
+        {
+            validate_group_by_columns_visitor.visit(query_node_typed.getHaving());
+
+            /// the query computes the totals together with this filter, so the filter cannot multiply rows
+            /// a key can appear in both forms, `Nullable` with `group_by_use_nulls` and original inside `grouping`
+            if (query_node_typed.isGroupByWithTotals())
+            {
+                QueryTreeNodes ready_keys = group_by_keys_nodes;
+                ready_keys.insert(ready_keys.end(), original_group_by_keys_nodes.begin(), original_group_by_keys_nodes.end());
+                assertNoArrayJoinOutside(query_node_typed.getHaving(), ready_keys, ErrorCodes::ILLEGAL_COLUMN, "in HAVING with TOTALS");
+            }
+        }
+
+        if (query_node_typed.hasQualify())
+            validate_group_by_columns_visitor.visit(query_node_typed.getQualify());
+
+        if (query_node_typed.hasOrderBy())
+            validate_group_by_columns_visitor.visit(query_node_typed.getOrderByNode());
+
+        if (query_node_typed.hasInterpolate())
+            validate_group_by_columns_visitor.visit(query_node_typed.getInterpolate());
+
+        if (query_node_typed.hasLimitBy())
+            validate_group_by_columns_visitor.visit(query_node_typed.getLimitByNode());
+
+        if (query_node_typed.hasLimitAfter())
+            validate_group_by_columns_visitor.visit(query_node_typed.getLimitAfter());
+
+        if (query_node_typed.hasLimitUntil())
+            validate_group_by_columns_visitor.visit(query_node_typed.getLimitUntil());
+
+        validate_group_by_columns_visitor.visit(query_node_typed.getProjectionNode());
+    }
+
+    bool aggregation_with_rollup_or_cube_or_grouping_sets = query_node_typed.isGroupByWithRollup() ||
+        query_node_typed.isGroupByWithCube() ||
+        query_node_typed.isGroupByWithGroupingSets();
+    if (!has_aggregation && (query_node_typed.isGroupByWithTotals() || aggregation_with_rollup_or_cube_or_grouping_sets))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS, ROLLUP, CUBE or GROUPING SETS are not supported without aggregation");
+}
+
+/**
+ * Validate that if correlated subquery appears in the FROM clause then it uses columns from outer query.
+ */
+void validateFromClause(const QueryTreeNodePtr &node) {
+    const auto &root_query_node = node->as<QueryNode &>();
+    auto correlated_columns_set = root_query_node.getCorrelatedColumnsSet();
+
+    /// Track which nodes are allowed to have correlated columns (right side of LATERAL JOINs)
+    std::unordered_set<const IQueryTreeNode *> lateral_allowed_nodes;
+
+    std::vector nodes_to_process = {root_query_node.getJoinTreeNode()};
+
+    while (!nodes_to_process.empty()) {
+        auto node_to_process = std::move(nodes_to_process.back());
+        nodes_to_process.pop_back();
+
+        switch (node_to_process->getNodeType()) {
+            case QueryTreeNodeType::TABLE:
+                [[fallthrough]];
+            case QueryTreeNodeType::TABLE_FUNCTION:
+                break;
+            case QueryTreeNodeType::QUERY: {
+                auto &query_node = node_to_process->as<QueryNode &>();
+                const auto &correlated_columns = query_node.getCorrelatedColumns();
+                bool is_lateral_allowed = lateral_allowed_nodes.contains(node_to_process.get());
+                for (const auto &column: correlated_columns) {
+                    if (!is_lateral_allowed && !correlated_columns_set.contains(
+                            std::static_pointer_cast<ColumnNode>(column)))
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                                        "Correlated column '{}' is found in the FROM clause. "
+                                        "Correlated table expressions in the FROM clause are only supported as a subquery "
+                                        "on the right side of JOIN LATERAL (experimental, requires setting enable_lateral_join = 1). In query {}",
+                                        column->formatASTForErrorMessage(),
+                                        node->formatASTForErrorMessage());
+                }
+                break;
+            }
+            case QueryTreeNodeType::UNION: {
+                bool is_lateral_allowed = lateral_allowed_nodes.contains(node_to_process.get());
+                for (const auto &union_node: node_to_process->as<UnionNode>()->getQueries().getNodes()) {
+                    if (is_lateral_allowed)
+                        lateral_allowed_nodes.insert(union_node.get());
+                    nodes_to_process.push_back(union_node);
+                }
+                break;
+            }
+            case QueryTreeNodeType::ARRAY_JOIN: {
+                auto &array_join_node = node_to_process->as<ArrayJoinNode &>();
+                nodes_to_process.push_back(array_join_node.getTableExpressionNode());
+                break;
+            }
+            case QueryTreeNodeType::CROSS_JOIN: {
+                auto &join_node = node_to_process->as<CrossJoinNode &>();
+                nodes_to_process.append_range(std::ranges::reverse_view(join_node.getTableExpressions()));
+                break;
+            }
+            case QueryTreeNodeType::JOIN: {
+                auto &join_node = node_to_process->as<JoinNode &>();
+                if (join_node.isLateral())
+                    lateral_allowed_nodes.insert(join_node.getRightTableExpressionNode().get());
+                nodes_to_process.push_back(join_node.getRightTableExpressionNode());
+                nodes_to_process.push_back(join_node.getLeftTableExpressionNode());
+                break;
+            }
+            default: {
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                                "Unexpected node type for table expression. "
+                                "Expected table, table function, query, union, join or array join. Actual {}",
+                                node_to_process->getNodeTypeName());
+            }
+        }
+    }
+}
+
+void validateFilter(const QueryTreeNodePtr &filter_node, std::string_view exception_place_message,
+                    const QueryTreeNodePtr &query_node) {
+    DataTypePtr filter_node_result_type;
+    try {
+        filter_node_result_type = filter_node->getResultType();
+    } catch (const DB::Exception &e) {
+        if (e.code() != ErrorCodes::UNSUPPORTED_METHOD)
+            e.rethrow();
+    }
+
+    if (!filter_node_result_type)
+        throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION,
+                        "Unexpected expression '{}' in filter in {}. In query {}",
+                        filter_node->formatASTForErrorMessage(),
+                        exception_place_message,
+                        query_node->formatASTForErrorMessage());
+
+    if (!filter_node_result_type->canBeUsedInBooleanContext())
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER,
+                        "Invalid type for filter in {}: {}. In query {}",
+                        exception_place_message,
+                        filter_node_result_type->getName(),
+                        query_node->formatASTForErrorMessage());
+}
+
+/// Validate PREWHERE, WHERE, HAVING in query node
+void validateFilters(const QueryTreeNodePtr &query_node) {
+    const auto &query_node_typed = query_node->as<QueryNode &>();
+    if (query_node_typed.hasPrewhere()) {
+        validateFilter(query_node_typed.getPrewhere(), "PREWHERE", query_node);
+
+        assertNoFunctionNodes(query_node_typed.getPrewhere(),
+                              "arrayJoin",
+                              ErrorCodes::ILLEGAL_PREWHERE,
+                              "ARRAY JOIN",
+                              "in PREWHERE");
+    }
+
+    if (query_node_typed.hasWhere())
+        validateFilter(query_node_typed.getWhere(), "WHERE", query_node);
+
+    if (query_node_typed.hasHaving())
+        validateFilter(query_node_typed.getHaving(), "HAVING", query_node);
+
+    if (query_node_typed.hasQualify())
+        validateFilter(query_node_typed.getQualify(), "QUALIFY", query_node);
+
+    if (query_node_typed.hasLimitAfter())
+        validateFilter(query_node_typed.getLimitAfter(), "LIMIT AFTER", query_node);
+
+    if (query_node_typed.hasLimitUntil())
+        validateFilter(query_node_typed.getLimitUntil(), "LIMIT UNTIL", query_node);
 }
 
 }
@@ -8464,9 +9344,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
 
     if (scope.context->getSettingsRef()[Setting::enable_scopes_for_with_statement])
-    {
         visitor.visit(query_node_typed.getWithNode());
-    }
     else
     {
         QueryExpressionsAliasVisitor alias_collector(scope.global_with_aliases, scope.context);

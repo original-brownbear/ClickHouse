@@ -3,7 +3,6 @@
 #include <Columns/Collator.h>
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Analyzer/ListNode.h>
 
 namespace DB
 {

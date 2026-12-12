@@ -109,9 +109,5 @@ void assertNoAggregateFunctionNodes(const QueryTreeNodePtr & node, const String 
     visitor.visit(node);
 }
 
-void assertNoGroupingFunctionNodes(const QueryTreeNodePtr & node, const String & assert_no_grouping_function_place_message)
-{
-    assertNoFunctionNodes(node, "grouping", ErrorCodes::ILLEGAL_AGGREGATION, "GROUPING", assert_no_grouping_function_place_message);
-}
 
 }

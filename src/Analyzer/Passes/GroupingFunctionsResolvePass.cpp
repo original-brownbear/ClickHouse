@@ -43,6 +43,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace {
 struct GroupByKeyComparator
 {
     GroupByKeyComparator(QueryTreeNodePtr node_) /// NOLINT
@@ -52,13 +53,12 @@ struct GroupByKeyComparator
 
     bool operator==(const GroupByKeyComparator & other) const { return hash == other.hash && compareGroupByKeys(node, other.node); }
 
-    bool operator!=(const GroupByKeyComparator & other) const { return !(*this == other); }
-
     struct Hasher { size_t operator()(const GroupByKeyComparator & key) const { return key.hash.low64; } };
 
     QueryTreeNodePtr node = nullptr;
     CityHash_v1_0_2::uint128 hash;
 };
+}
 
 template <typename Value>
 using AggredationKeyNodeMap = std::unordered_map<GroupByKeyComparator, Value, GroupByKeyComparator::Hasher>;

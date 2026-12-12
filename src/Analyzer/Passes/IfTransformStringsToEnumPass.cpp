@@ -9,7 +9,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 
 #include <Functions/FunctionFactory.h>
@@ -28,7 +27,7 @@ namespace
 template <typename EnumType>
 auto getDataEnumType(const std::set<std::string> & string_values)
 {
-    using EnumValues = typename EnumType::Values;
+    using EnumValues = EnumType::Values;
     EnumValues enum_values;
     enum_values.reserve(string_values.size());
 

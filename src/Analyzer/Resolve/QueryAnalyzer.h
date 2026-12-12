@@ -310,11 +310,7 @@ private:
 
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 
-    void validateSortingKeyType(const DataTypePtr & sorting_key_type, const IdentifierResolveScope & scope) const;
-
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
-
-    void validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const;
 
     /// With `group_by_use_nulls`, replaces the GROUP BY keys converted to Nullable inside an expression that is
     /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.

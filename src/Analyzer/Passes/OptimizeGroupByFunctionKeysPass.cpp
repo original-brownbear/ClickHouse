@@ -14,6 +14,7 @@ namespace Setting
     extern const SettingsBool optimize_group_by_function_keys;
 }
 
+namespace {
 class OptimizeGroupByFunctionKeysVisitor : public InDepthQueryTreeVisitorWithContext<OptimizeGroupByFunctionKeysVisitor>
 {
 public:
@@ -60,6 +61,7 @@ public:
         removeKeysThatAreFunctionsOfOtherKeys(group_by);
     }
 };
+}
 
 void OptimizeGroupByFunctionKeysPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {

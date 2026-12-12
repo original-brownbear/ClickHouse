@@ -458,9 +458,9 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
         case QueryTreeNodeType::LAMBDA:
         {
             /// A nested lambda that rebinds the name shadows it.
-            auto & lambda_node = node->as<LambdaNode &>();
-            const auto & argument_names = lambda_node.getArguments().getNames();
-            if (std::find(argument_names.begin(), argument_names.end(), name) != argument_names.end())
+            auto &lambda_node = node->as<LambdaNode &>();
+            if (const auto &argument_names = lambda_node.getArguments().getNames();
+                std::ranges::find(argument_names, name) != argument_names.end())
                 return;
 
             substituteIdentifier(lambda_node.getExpression(), name, replacement);
@@ -644,8 +644,8 @@ QueryTreeNodePtr liftPlaceholdersToLambda(const QueryTreeNodePtr & node, const I
     for (size_t i = 1; i <= lambda_arity; ++i)
         lambda_argument_names.push_back(placeholderName(i));
 
-    auto lambda_arguments = std::make_shared<LambdaArgumentsNode>(std::move(lambda_argument_names));
-    auto lambda = std::make_shared<LambdaNode>(std::move(lambda_arguments), std::move(body), false /*is_operator*/);
+    auto lambda = std::make_shared<LambdaNode>(std::make_shared<LambdaArgumentsNode>(lambda_argument_names),
+                                               std::move(body), false /*is_operator*/);
     lambda->setAlias(node->getAlias());
     return lambda;
 }

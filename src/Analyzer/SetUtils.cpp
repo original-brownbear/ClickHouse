@@ -451,7 +451,7 @@ ColumnPtr buildSingleNativeKey(
     ColumnPtr casted = castColumnAccurateOrNull({source, removeNullable(source_type), ""}, removeNullable(lhs_type));
     casted = casted->convertToFullColumnIfConst();
     const auto & casted_nullable = assert_cast<const ColumnNullable &>(*casted);
-    NullMapView casted_null = casted_nullable.getNullMapData();
+    const NullMapView casted_null = casted_nullable.getNullMapData();
 
     const size_t n = source->size();
     const bool lhs_nullable = lhs_type->isNullable();
