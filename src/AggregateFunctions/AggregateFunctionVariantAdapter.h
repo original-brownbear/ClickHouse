@@ -130,7 +130,7 @@ public:
         return nested_function->intersect(place, rhs, arena);
     }
 
-    DataTypePtr getNormalizedStateType() const override { return nested_function->getNormalizedStateType(); }
+    constexpr DataTypePtr getNormalizedStateType() const override { return nested_function->getNormalizedStateType(); }
 
     bool isVersioned() const override { return nested_function->isVersioned(); }
     size_t getVersionFromRevision(size_t revision) const override { return nested_function->getVersionFromRevision(revision); }

@@ -48,15 +48,6 @@ DataTypePtr IAggregateFunction::getStateTypeWithVersionOf(const IAggregateFuncti
     return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters, version);
 }
 
-DataTypePtr IAggregateFunction::getNormalizedStateType() const
-{
-    DataTypes normalized_argument_types;
-    normalized_argument_types.reserve(argument_types.size());
-    for (const auto & arg : argument_types)
-        normalized_argument_types.emplace_back(arg->getNormalizedType());
-    return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), normalized_argument_types, parameters);
-}
-
 String IAggregateFunction::getDescription() const
 {
     String description;

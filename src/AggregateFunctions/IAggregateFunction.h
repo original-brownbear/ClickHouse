@@ -24,6 +24,8 @@
 #include <vector>
 #include <type_traits>
 
+#include "DataTypes/DataTypeAggregateFunction.h"
+
 namespace llvm
 {
     class LLVMContext;
@@ -69,7 +71,14 @@ public:
     virtual DataTypePtr getStateType() const;
 
     /// Same as the above but normalize state types so that variants with the same binary representation will use the same type.
-    virtual DataTypePtr getNormalizedStateType() const;
+    virtual constexpr DataTypePtr getNormalizedStateType() const
+    {
+        DataTypes normalized_argument_types;
+        normalized_argument_types.reserve(argument_types.size());
+        for (const auto & arg : argument_types)
+            normalized_argument_types.emplace_back(arg->getNormalizedType());
+        return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), normalized_argument_types, parameters);
+    }
 
     /// State type for a pass-through combinator - one that stores nested states inside its own state
     /// and forwards `isVersioned` / `getDefaultVersion` to the nested function (`-If`, `-Array`,

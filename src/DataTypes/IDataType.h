@@ -260,7 +260,7 @@ public:
     virtual bool isDefaultInsertTrivial() const { return true; }
 
     /// Checks that two instances belong to the same type
-    virtual bool equals(const IDataType & rhs) const = 0;
+    virtual constexpr bool equals(const IDataType & rhs) const = 0;
 
     /// Various properties on behaviour of data type.
 

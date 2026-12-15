@@ -27,7 +27,7 @@ struct AggregateFunctionCountData
 class AggregateFunctionCount final : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCount>
 {
 public:
-    explicit AggregateFunctionCount(const DataTypes & argument_types_)
+    explicit constexpr AggregateFunctionCount(const DataTypes & argument_types_)
         : IAggregateFunctionDataHelperWithLookupTable8(argument_types_, {}, createResultType())
     {}
 
@@ -99,7 +99,7 @@ public:
         return this->getName() == rhs.getName();
     }
 
-    DataTypePtr getNormalizedStateType() const override
+    constexpr DataTypePtr getNormalizedStateType() const override
     {
         /// Return normalized state type: count()
         AggregateFunctionProperties properties;

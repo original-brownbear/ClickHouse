@@ -41,14 +41,14 @@ public:
     }
 
     template <typename Function>
-    void registerFunction(FunctionDocumentation documentation, Case case_sensitiveness = Case::Sensitive)
+    constexpr void registerFunction(FunctionDocumentation documentation, Case case_sensitiveness = Case::Sensitive)
     {
         registerFunction<Function>(Function::name, std::move(documentation), case_sensitiveness);
     }
 
     /// For the few functions with a secret argument (`encrypt`, `HMAC`, ...).
     template <typename Function>
-    void registerFunction(FunctionDocumentation documentation, Case case_sensitiveness, SecretArgumentsSpec secret_arguments_)
+    constexpr void registerFunction(FunctionDocumentation documentation, Case case_sensitiveness, SecretArgumentsSpec secret_arguments_)
     {
         registerFunction<Function>(Function::name, std::move(documentation), case_sensitiveness);
         secret_arguments.emplace(Function::name, std::move(secret_arguments_));
