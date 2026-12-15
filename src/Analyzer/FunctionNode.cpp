@@ -32,14 +32,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-FunctionNode::FunctionNode(String function_name_)
-    : IQueryTreeNode(children_size)
-    , function_name(std::move(function_name_))
-{
-    children[parameters_child_index] = std::make_shared<ListNode>();
-    children[arguments_child_index] = std::make_shared<ListNode>();
-}
-
 const DataTypes & FunctionNode::getArgumentTypes() const
 {
     if (!function)

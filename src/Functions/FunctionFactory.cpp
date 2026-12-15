@@ -84,26 +84,6 @@ bool FunctionFactory::hasArgumentSecretsIgnoringCase(const std::string & name) c
         { return Poco::icompare(entry.first, name) == 0 && entry.second.hasArgumentSecrets(); });
 }
 
-FunctionOverloadResolverPtr FunctionFactory::getImpl(
-    const std::string & name,
-    ContextPtr context) const
-{
-    auto res = tryGetImpl(name, context);
-    if (!res)
-    {
-        String extra_info;
-        if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
-            extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
-
-        auto hints = this->getHints(name);
-        if (!hints.empty())
-            throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
-        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
-    }
-
-    return res;
-}
-
 Strings FunctionFactory::getAllNames() const
 {
     Strings res;
@@ -111,13 +91,6 @@ Strings FunctionFactory::getAllNames() const
     for (const auto & func : functions)
         res.emplace_back(func.first);
     return res;
-}
-
-FunctionOverloadResolverPtr FunctionFactory::get(
-    const std::string & name,
-    ContextPtr context) const
-{
-    return getImpl(name, context);
 }
 
 bool FunctionFactory::has(const std::string & name) const
@@ -194,12 +167,6 @@ FunctionOverloadResolverPtr FunctionFactory::tryGet(
 {
     auto impl = tryGetImpl(name, context);
     return impl ? std::move(impl) : nullptr;
-}
-
-FunctionFactory & FunctionFactory::instance()
-{
-    static FunctionFactory ret;
-    return ret;
 }
 
 FunctionDocumentation FunctionFactory::getDocumentation(const std::string & name) const

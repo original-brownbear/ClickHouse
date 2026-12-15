@@ -31,7 +31,7 @@ public:
     /// Resolve an alias to the name its target was registered under, or return `name`
     /// unchanged when it is not an alias. Both alias maps are consulted, so a
     /// case-insensitive alias resolves through any spelling of it.
-    [[nodiscard]] String getAliasToOrName(const String & name) const
+    [[nodiscard]] constexpr String getAliasToOrName(const String & name) const
     {
         if (aliases.contains(name))
             return aliases.at(name);

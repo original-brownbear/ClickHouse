@@ -55,18 +55,17 @@ enum class FunctionKind : UInt8
 class FunctionNode final : public IQueryTreeNode
 {
 public:
-
-    template <typename T, typename... Args>
-    static FunctionNodePtr from_args(const String & name,
-        const T & context, Args &&... args)
+    template<typename T, typename... Args>
+    static constexpr FunctionNodePtr from_args(const String &name,
+                                               const T &context, Args &&... args)
     {
         QueryTreeNodes new_arguments{std::forward<Args>(args)...};
         return FunctionNode::make_shared_function(name, new_arguments, context);
     }
 
     template<typename T, typename... Args>
-    static FunctionNodePtr operator_from_args(const String &name,
-                                              const T &context, Args &&... args)
+    static constexpr FunctionNodePtr operator_from_args(const String &name,
+                                                        const T &context, Args &&... args)
     {
         auto node = from_args(name, context, std::forward<Args>(args)...);
         node->markAsOperator();
@@ -74,10 +73,10 @@ public:
     }
 
     template<typename T, typename Args>
-    static FunctionNodePtr make_shared_function(const String &name,
-                                                Args && arguments,
-                                                const T & context,
-                                                const bool as_operator = false)
+    static constexpr FunctionNodePtr make_shared_function(const String &name,
+                                                          Args &&arguments,
+                                                          const T &context,
+                                                          const bool as_operator = false)
     {
         static_assert(std::same_as<std::decay_t<T>, ContextPtr>
             || std::same_as<std::decay_t<T>, FunctionOverloadResolverPtr>
@@ -95,7 +94,12 @@ public:
     /** Initialize function node with function name.
       * Later during query analysis pass function must be resolved.
       */
-    explicit FunctionNode(String function_name_);
+    constexpr explicit FunctionNode(String function_name_)
+        : IQueryTreeNode(children_size)
+          , function_name(std::move(function_name_)) {
+        children[parameters_child_index] = std::make_shared<ListNode>();
+        children[arguments_child_index] = std::make_shared<ListNode>();
+    }
 
     /// Get function name
     [[nodiscard]] const String & getFunctionName() const { return function_name; }

@@ -12,12 +12,18 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-
 #include <boost/noncopyable.hpp>
+#include <IO/WriteHelpers.h>
+
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 
 
 namespace DB
 {
+
+namespace ErrorCodes {
+    extern const int UNKNOWN_FUNCTION;
+}
 
 using FunctionSimpleCreator = std::function<FunctionPtr(ContextPtr)>;
 using FunctionFactoryData = std::pair<FunctionCreator, FunctionDocumentation>;
@@ -29,7 +35,10 @@ using FunctionFactoryData = std::pair<FunctionCreator, FunctionDocumentation>;
 class FunctionFactory : private boost::noncopyable, public IFactoryWithAliases<FunctionFactoryData>
 {
 public:
-    static FunctionFactory & instance();
+    static constexpr FunctionFactory & instance() {
+        static FunctionFactory ret;
+        return ret;
+    }
 
     template <typename Function>
     void registerFunction(FunctionDocumentation documentation, Case case_sensitiveness = Case::Sensitive)
@@ -51,13 +60,31 @@ public:
     [[nodiscard]] bool has(const std::string & name) const;
 
     /// Throws an exception if not found.
-    [[nodiscard]] FunctionOverloadResolverPtr get(const std::string & name, ContextPtr context) const;
+    [[nodiscard]] constexpr FunctionOverloadResolverPtr get(const std::string & name, ContextPtr context) const {
+        return getImpl(name, context);
+    }
 
     /// Returns nullptr if not found.
     [[nodiscard]] FunctionOverloadResolverPtr tryGet(const std::string & name, ContextPtr context) const;
 
     /// The same methods to get developer interface implementation.
-    [[nodiscard]] FunctionOverloadResolverPtr getImpl(const std::string & name, ContextPtr context) const;
+    [[nodiscard]] constexpr FunctionOverloadResolverPtr getImpl(const std::string & name, ContextPtr context) const
+    {
+        auto res = tryGetImpl(name, context);
+        if (!res)
+        {
+            String extra_info;
+            if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
+                extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
+
+            auto hints = this->getHints(name);
+            if (!hints.empty())
+                throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
+            throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
+        }
+
+        return res;
+    }
     [[nodiscard]] FunctionOverloadResolverPtr tryGetImpl(const std::string & name, ContextPtr context) const;
 
     /// Register a function by its name.
