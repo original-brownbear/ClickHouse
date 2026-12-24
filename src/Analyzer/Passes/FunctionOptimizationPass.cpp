@@ -139,21 +139,16 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        auto * function_node = node->as<FunctionNode>();
-        if (!function_node)
+        if (!node->as<FunctionNode>())
             return;
-
         if (getSettings()[Setting::optimize_rewrite_sum_if_to_count_if])
-            try_optimize_sum_to_count_if(node, *function_node);
-
-        if (getSettings()[Setting::optimize_rewrite_regexp_functions])
-            try_optimize_regex(*function_node);
-
+            try_optimize_sum_to_count_if(node);
+        if (auto * fn = node->as<FunctionNode>(); fn && getSettings()[Setting::optimize_rewrite_regexp_functions])
+            try_optimize_regex(*fn);
         if (getSettings()[Setting::optimize_empty_string_comparisons])
-            try_optimize_empty_string_comparisons(node, *function_node);
-
+            try_optimize_empty_string_comparisons(node);
         if (getSettings()[Setting::optimize_rewrite_aggregate_function_with_if])
-            try_optimize_aggregate_function_with_if(node, *function_node);
+            try_optimize_aggregate_function_with_if(node);
     }
 
 private:
@@ -174,13 +169,16 @@ private:
             handleExtract(function_node);
     }
 
-    void try_optimize_empty_string_comparisons(QueryTreeNodePtr & node, FunctionNode & function_node) const
+    void try_optimize_empty_string_comparisons(QueryTreeNodePtr & node) const
     {
-        const String & func_name = function_node.getFunctionName();
+        auto * function_node = node->as<FunctionNode>();
+        if (!function_node)
+            return;
+        const String & func_name = function_node->getFunctionName();
         if (func_name != "equals" && func_name != "notEquals")
             return;
 
-        const auto & args = function_node.getArguments().getNodes();
+        const auto & args = function_node->getArguments().getNodes();
         if (args.size() != 2)
             return;
 
@@ -225,7 +223,7 @@ private:
         else if (expr_type->isNullable() ? !isString(removeNullable(expr_type)) : !isStringOrFixedString(expr_type))
             return;
 
-        const String replacement_func = (func_name == "equals") ? "empty" : "notEmpty";
+        const String replacement_func = func_name == "equals" ? "empty" : "notEmpty";
 
         auto replacement_node = std::make_shared<FunctionNode>(replacement_func);
         replacement_node->getArguments().getNodes().push_back(expr_node);
@@ -235,16 +233,17 @@ private:
         node = std::move(replacement_node);
     }
 
-    void try_optimize_aggregate_function_with_if(QueryTreeNodePtr & node, FunctionNode & function_node) const
+    void try_optimize_aggregate_function_with_if(QueryTreeNodePtr & node) const
     {
-        if (!function_node.isAggregationCall())
+        auto * function_node = node->as<FunctionNode>();
+        if (!function_node || !function_node->isAggregationCall())
             return;
 
-        auto lower_name = Poco::toLower(function_node.getFunctionName());
+        auto lower_name = Poco::toLower(function_node->getFunctionName());
         if (lower_name.ends_with("if"))
             return;
 
-        const auto & function_arguments_nodes = function_node.getArguments().getNodes();
+        const auto & function_arguments_nodes = function_node->getArguments().getNodes();
         if (function_arguments_nodes.size() != 1)
             return;
 
@@ -265,7 +264,7 @@ private:
 
         /// Do not rewrite aggregates that preserve NULL payload rows (the *_respect_nulls family,
         /// directly or wrapped in a combinator): the -If form drops those rows and changes the result.
-        if (aggregateFunctionPreservesNullPayload(function_node.getAggregateFunction()))
+        if (aggregateFunctionPreservesNullPayload(function_node->getAggregateFunction()))
             return;
 
         FunctionNodePtr replaced_node;
@@ -327,9 +326,9 @@ private:
 
                 new_arguments[1] = std::move(if_arguments_nodes[0]);
 
-                replaced_node = std::make_shared<FunctionNode>(function_node.getFunctionName() + "If");
+                replaced_node = std::make_shared<FunctionNode>(function_node->getFunctionName() + "If");
                 replaced_node->getArguments().getNodes() = std::move(new_arguments);
-                replaced_node->getParameters().getNodes() = function_node.getParameters().getNodes();
+                replaced_node->getParameters().getNodes() = function_node->getParameters().getNodes();
                 resolveAggregateFunctionNodeByName(*replaced_node, replaced_node->getFunctionName());
             }
         }
@@ -378,9 +377,9 @@ private:
                     FunctionFactory::instance().get("not", getContext())->build(not_function->getArgumentColumns()));
                 new_arguments[1] = std::move(not_function);
 
-                replaced_node = std::make_shared<FunctionNode>(function_node.getFunctionName() + "If");
+                replaced_node = std::make_shared<FunctionNode>(function_node->getFunctionName() + "If");
                 replaced_node->getArguments().getNodes() = std::move(new_arguments);
-                replaced_node->getParameters().getNodes() = function_node.getParameters().getNodes();
+                replaced_node->getParameters().getNodes() = function_node->getParameters().getNodes();
                 resolveAggregateFunctionNodeByName(*replaced_node, replaced_node->getFunctionName());
             }
         }
@@ -388,7 +387,7 @@ private:
         if (!replaced_node)
             return;
 
-        auto prev_type = function_node.getResultType();
+        auto prev_type = function_node->getResultType();
         auto curr_type = replaced_node->getResultType();
         if (!prev_type->equals(*curr_type))
             return;
@@ -400,20 +399,21 @@ private:
             node = std::move(replaced_node);
     }
 
-    void try_optimize_sum_to_count_if(QueryTreeNodePtr &node, FunctionNode & function_node) const
+    void try_optimize_sum_to_count_if(QueryTreeNodePtr &node) const
     {
-        if (!function_node.isAggregationCall()
-            || !function_node.getResultType()->equals(DataTypeUInt64()))
+        auto * function_node = node->as<FunctionNode>();
+        if (!function_node || !function_node->isAggregationCall()
+            || !function_node->getResultType()->equals(DataTypeUInt64()))
             return;
 
-        const auto & function_name = function_node.getFunctionName();
+        const auto & function_name = function_node->getFunctionName();
         auto lower_function_name = Poco::toLower(function_name);
 
         /// sumIf, SumIf or sUMIf are valid function names, but sumIF or sumiF are not
         if (lower_function_name != "sum" && (lower_function_name != "sumif" || !function_name.ends_with("If")))
             return;
 
-        const auto & function_node_arguments_nodes = function_node.getArguments().getNodes();
+        const auto & function_node_arguments_nodes = function_node->getArguments().getNodes();
 
         /// Rewrite `sumIf(1, cond)` into `countIf(cond)`
         if (lower_function_name == "sumif")
