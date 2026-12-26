@@ -715,9 +715,9 @@ public:
             [&](QueryTreeNodePtr && attr_col_node)
             {
                 if (dict_side == Side::LHS)
-                    attr_comparison_function_node->getArguments().getNodes() = {attr_col_node, arguments[1]};
+                    attr_comparison_function_node->getArguments().getNodes() = {std::move(attr_col_node), arguments[1]};
                 else
-                    attr_comparison_function_node->getArguments().getNodes() = {arguments[0], attr_col_node};
+                    attr_comparison_function_node->getArguments().getNodes() = {arguments[0], std::move(attr_col_node)};
                 resolveOrdinaryFunctionNodeByName(*attr_comparison_function_node, attr_comparison_function_name, getContext());
                 return attr_comparison_function_node;
             });
@@ -917,7 +917,7 @@ private:
                     return nullptr;
                 auto attr_in_function_node = std::make_shared<FunctionNode>(*name);
                 attr_in_function_node->markAsOperator();
-                attr_in_function_node->getArguments().getNodes() = {attr_col_node, arguments[1]};
+                attr_in_function_node->getArguments().getNodes() = {std::move(attr_col_node), arguments[1]};
                 resolveOrdinaryFunctionNodeByName(*attr_in_function_node, *name, getContext());
                 return attr_in_function_node;
             });
