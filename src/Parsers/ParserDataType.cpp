@@ -72,6 +72,7 @@ bool parseEnumValues(
             return false;
         }
 
+        IParser::Pos begin = pos;
         String elem_name;
         char first_char = *pos->begin;
         if (first_char == 'b' || first_char == 'B' || first_char == 'x' || first_char == 'X')
@@ -94,8 +95,12 @@ bool parseEnumValues(
         /// Must have explicit value - if not, fall back to generic parser for auto-assignment
         if (pos->type != TokenType::Equals)
             return false;
+        expected.recordSpan(begin, pos, SyntaxSpanKind::Literal);
+        begin = pos;
         ++pos;
+        expected.recordSpan(begin, pos, SyntaxSpanKind::Infix);
 
+        begin = pos;
         bool negative = false;
         if (pos->type == TokenType::Minus)
         {
@@ -114,6 +119,7 @@ bool parseEnumValues(
         if (!tryReadIntText(abs_value, num_in) || num_in.count() != pos->size())
             return false;
         ++pos;
+        expected.recordSpan(begin, pos, SyntaxSpanKind::Literal);
 
         /// Values are stored as Int64. A magnitude above Int64 cannot be stored faithfully:
         /// a plain cast would silently wrap (e.g. UInt64 18446744073709551615 to -1) and pass
@@ -357,7 +363,11 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         {
             ++pos;
             if (pos->type == TokenType::Number)
+            {
+                const auto width_begin = pos;
                 ++pos;
+                expected.recordSpan(width_begin, pos, SyntaxSpanKind::Literal);
+            }
             if (pos->type != TokenType::ClosingRoundBracket)
                return false;
             ++pos;

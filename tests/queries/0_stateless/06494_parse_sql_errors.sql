@@ -8,6 +8,8 @@ SELECT * FROM parse_sql(1); -- { serverError BAD_ARGUMENTS }
 SELECT sql_to_str('SELECT 1'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT sql_to_str([(1, 'a', NULL)]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT sql_to_str([(1, 'a', 'b', '')]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT sql_to_str([(1, 'a', NULL, '', 1)]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT sql_to_str([(1, 'a', NULL, '', NULL, '')]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 -- Not a tree.
 SELECT sql_to_str([(1, 'a', NULL, ''), (1, 'b', 1, '')]); -- { serverError BAD_ARGUMENTS }

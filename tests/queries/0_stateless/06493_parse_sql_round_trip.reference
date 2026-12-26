@@ -3,7 +3,7 @@
 3	/* before */ SELECT -- first\na /* x */, /* y */ b # after	1	1
 4	select 1 union   all select 2 UNION ALL select 3 union /* why */ distinct (select 4 except select 5)	1	1
 5	WITH RECURSIVE a AS (SELECT 1), 2 AS b SELECT * FROM a, b x, (SELECT 1) AS y GLOBAL LEFT ANY JOIN c USING a, b ORDER BY ALL	1	1
-6	SELECT a.b.1, `x y`."z", t.*, * EXCEPT (a, b) REPLACE (1 AS c), COLUMNS(\'a\') APPLY(sum) FROM {db:Identifier}.t FINAL SAMPLE 1/2	1	1
+6	SELECT a.b.1, `x y`."z", t.*, * EXCEPT (a, b) REPLACE (1 AS c), COLUMNS(\'a\') APPLY(sum) FROM {db:Identifier}.t FINAL SAMPLE 1 / 2	1	1
 7	SELECT -1, - 1, +1, 1.5e3, 0x1F, x[1][2].3, a ? b : c, [1, [2, 3]], (1,), (), $$here\'doc$$, x::Decimal(10, 2)::String	1	1
 8	SELECT NOT a AND b or c AND NOT (d OR e), x NOT BETWEEN 1 AND 2 AND y, a IS NOT NULL = b, x LIKE \'a\' || \'b\' ESCAPE \'#\', a = ANY (SELECT 1)	1	1
 9	SELECT CAST(a AS Nullable(String)), EXTRACT(DAY FROM d), INTERVAL 1 DAY + interval, case, trim(BOTH \'x\' FROM y), (x, y) -> x + y, z -> z	1	1
@@ -13,7 +13,7 @@
 13	INSERT INTO t (a, b) VALUES (1, \'x\'), (2, \';\'), broken \' data (((	1	1
 14	INSERT INTO t FORMAT CSV\n1,"a\n -- not a comment	1	1
 15	EXPLAIN AST SELECT 1	1	1
-16	CREATE TABLE IF NOT EXISTS db.t (`a` UInt8 DEFAULT 1 COMMENT \'c\' CODEC(Delta, ZSTD(1)), b Array(Tuple(x Enum(\'a\'=1, \'b\' = 2), y String)), INDEX i (a, b) TYPE minmax) ENGINE= MergeTree() ORDER BY tuple() TTL d + INTERVAL 1 DAY	1	1
+16	CREATE TABLE IF NOT EXISTS db.t (`a` UInt8 DEFAULT 1 COMMENT \'c\' CODEC(Delta, ZSTD(1)), b Array(Tuple(x Enum(\'a\' = 1, \'b\' = 2), y String)), INDEX i (a, b) TYPE minmax) ENGINE= MergeTree() ORDER BY tuple() TTL d + INTERVAL 1 DAY	1	1
 17	CREATE MATERIALIZED VIEW v TO t AS SELECT 1 AS x	1	1
 18	ALTER TABLE t (ADD COLUMN x UInt8), (DELETE WHERE a = 1 AND b)	1	1
 19	GRANT SELECT(a, b), INSERT ON db.t TO u1, u2 WITH GRANT OPTION	1	1

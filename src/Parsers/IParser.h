@@ -80,7 +80,8 @@ VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryT
 enum class SyntaxSpanKind : uint8_t
 {
     None,       /// Not recorded: the tokens belong to the enclosing element. The elements inside are still recorded.
-    Atomic,     /// An element which is not split further, such as an identifier or a literal.
+    Atomic,     /// An element which is not split further, such as an identifier.
+    Literal,    /// The same, but it is a number, a string, a `Bool` or a `NULL`.
     Nested,     /// An element which can consist of other elements.
     Prefix,     /// An operator applied to the operand on the right, such as `NOT`.
     Infix,      /// Whatever stands between two elements: an operator, a comma, `UNION ALL`, `INNER JOIN`.

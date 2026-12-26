@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/FieldToDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -54,8 +55,9 @@ DataTypePtr getSyntaxTreeType()
             make_intrusive<DataTypeUInt64>(),
             make_intrusive<DataTypeString>(),
             make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
-            make_intrusive<DataTypeString>()},
-        Strings{"id", "val", "parent", "relation"}));
+            make_intrusive<DataTypeString>(),
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>())},
+        Strings{"id", "val", "parent", "relation", "literal_type"}));
 }
 
 class FunctionParseSQL final : public IFunction
@@ -96,7 +98,7 @@ public:
 
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(MaybeNullable(String)) -> Array(Tuple(id UInt64, val String, parent Nullable(UInt64), relation String))";
+        return "(MaybeNullable(String)) -> Array(Tuple(id UInt64, val String, parent Nullable(UInt64), relation String, literal_type Nullable(String)))";
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -109,6 +111,8 @@ public:
         auto parents = ColumnUInt64::create();
         auto parents_null_map = ColumnUInt8::create();
         auto relations = ColumnString::create();
+        auto literal_types = ColumnString::create();
+        auto literal_types_null_map = ColumnUInt8::create();
         auto offsets = ColumnArray::ColumnOffsets::create();
 
         const std::function<void()> check_cancellation = makeCancellationCheck(name);
@@ -135,6 +139,11 @@ public:
                 parents->insertValue(tree[i].parent ? *tree[i].parent + 1 : 0);
                 parents_null_map->insertValue(!tree[i].parent);
                 relations->insertData(tree[i].relation.data(), tree[i].relation.size());
+
+                const auto & literal = tree[i].literal;
+                const String type_name = literal ? applyVisitor(FieldToDataType(), *literal)->getName() : String();
+                literal_types->insertData(type_name.data(), type_name.size());
+                literal_types_null_map->insertValue(!literal);
             }
 
             offsets->insertValue(ids->size());
@@ -145,6 +154,7 @@ public:
         columns.push_back(std::move(values));
         columns.push_back(ColumnNullable::create(std::move(parents), std::move(parents_null_map)));
         columns.push_back(std::move(relations));
+        columns.push_back(ColumnNullable::create(std::move(literal_types), std::move(literal_types_null_map)));
         return ColumnArray::create(ColumnTuple::create(std::move(columns)), std::move(offsets));
     }
 
@@ -174,7 +184,7 @@ public:
         const auto * tuple = array ? checkAndGetDataType<DataTypeTuple>(array->getNestedType().get()) : nullptr;
         if (!tuple || !isValidRow(tuple->getElements()))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Argument of function {} must be an array of tuples (id, val, parent, relation), the same as function `parse_sql` returns: {}, got {}",
+                "Argument of function {} must be an array of tuples (id, val, parent, relation[, literal_type]), the same as function `parse_sql` returns: {}, got {}",
                 getName(), getSyntaxTreeType()->getName(), arguments[0]->getName());
 
         return make_intrusive<DataTypeString>();
@@ -236,7 +246,11 @@ private:
 
     static bool isValidRow(const DataTypes & types)
     {
-        return types.size() == 4
+        /// `literal_type` is not needed to render a query, so it can be omitted.
+        const bool is_literal_type_valid = types.size() == 4
+            || (types.size() == 5 && (isString(removeNullable(types[4])) || types[4]->onlyNull()));
+
+        return is_literal_type_valid
             && isInteger(types[0])
             && isString(types[1])
             && (isInteger(removeNullable(types[2])) || types[2]->onlyNull())
@@ -368,11 +382,11 @@ Throws an exception if the query cannot be parsed.
         .arguments = {{"query", "The SQL query to parse.", {"String", "Nullable(String)"}}},
         .returned_value = {
             "An array of the nodes of the tree, ordered by `id`. It is empty if the query is `NULL`.",
-            {"Array(Tuple(id UInt64, val String, parent Nullable(UInt64), relation String))"}},
+            {"Array(Tuple(id UInt64, val String, parent Nullable(UInt64), relation String, literal_type Nullable(String)))"}},
         .examples = {{
             "simple",
             "SELECT parse_sql('SELECT 1 UNION ALL SELECT 2')",
-            "[(1,'',NULL,'UNION ALL'),(2,'SELECT',1,''),(3,'1',2,''),(4,'SELECT',1,''),(5,'2',4,'')]"}},
+            "[(1,'',NULL,'UNION ALL',NULL),(2,'SELECT',1,'',NULL),(3,'1',2,'','UInt8'),(4,'SELECT',1,'',NULL),(5,'2',4,'','UInt8')]"}},
         .introduced_in = {27, 1},
         .category = FunctionDocumentation::Category::Other,
     });
@@ -397,8 +411,9 @@ To render the rows of the table function [`parse_sql`](/reference/functions/tabl
         .syntax = "sql_to_str(nodes)",
         .arguments = {{
             "nodes",
-            "Nodes of the tree. The elements of the tuples are matched by position.",
-            {"Array(Tuple(id UInt64, val String, parent Nullable(UInt64), relation String))"}}},
+            "Nodes of the tree. The elements of the tuples are matched by position. `literal_type` is not used and can be omitted.",
+            {"Array(Tuple(id UInt64, val String, parent Nullable(UInt64), relation String))",
+             "Array(Tuple(id UInt64, val String, parent Nullable(UInt64), relation String, literal_type Nullable(String)))"}}},
         .returned_value = {"The text of the query.", {"String"}},
         .examples = {
             {"round trip", "SELECT sql_to_str(parse_sql('SELECT  a,b   FROM t -- comment'))", "SELECT a, b FROM t -- comment"},

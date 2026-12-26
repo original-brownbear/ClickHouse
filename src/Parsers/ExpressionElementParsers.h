@@ -122,7 +122,11 @@ protected:
     };
 
     [[nodiscard]] const char * getName() const override { return "compound identifier"; }
-    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
+    /// With the `UUID` clause, only the name is an identifier, it is recorded in `parseImpl`.
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override
+    {
+        return options.allow_uuid_clause ? SyntaxSpanKind::None : SyntaxSpanKind::Atomic;
+    }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     Options options;
 };
@@ -305,7 +309,7 @@ class ParserNull : public IParserBase
 protected:
     /// The keyword itself: `Expected` tells the variants apart by address.
     [[nodiscard]] const char * getName() const override;
-    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Literal; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -319,7 +323,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return name; }
-    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Literal; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -333,7 +337,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return name; }
-    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Literal; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return Highlight::number; }
 };
@@ -344,7 +348,7 @@ class ParserUnsignedInteger : public IParserBase
 {
 protected:
     [[nodiscard]] const char * getName() const override { return "unsigned integer"; }
-    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Literal; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -362,7 +366,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return "string literal"; }
-    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Literal; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return color; }
     Highlight color;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Field.h>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -24,6 +25,10 @@ struct SyntaxTreeNode
 
     /// The position of the parent in `SyntaxTree`. The root does not have it.
     std::optional<size_t> parent;
+
+    /// If the node is a literal, what the parser reads from it. Arrays and tuples are not literals here: they are split into
+    /// elements, and the elements are.
+    std::optional<Field> literal;
 };
 
 /// In the order of the query text: every node goes before its children, and the children go from left to right.

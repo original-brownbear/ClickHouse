@@ -1,5 +1,7 @@
 #include <Parsers/SyntaxTree.h>
 
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/SyntaxSpanRecorder.h>
@@ -102,6 +104,8 @@ private:
         Text value;
         Text relation;
         Indexes children;
+        /// Empty, if the node is not a literal. Otherwise it is the literal itself, there can be comments around it in the value.
+        TokenRange literal{};
     };
 
     /// A part of a region.
@@ -250,7 +254,7 @@ private:
             {
                 Span & parent = spans[stack.back()];
                 /// A leftover of an abandoned alternative of the parser, or a detail we are not interested in.
-                if (range.last > parent.range.last || parent.kind == SyntaxSpanKind::Atomic)
+                if (range.last > parent.range.last || isAtomic(parent.kind))
                     continue;
                 parent.children.push_back(i);
             }
@@ -279,6 +283,8 @@ private:
     const char * beginOf(TokenRange range) const { return tokens[range.first].begin; }
     const char * endOf(TokenRange range) const { return tokens[range.last - 1].end; }
 
+    static bool isAtomic(SyntaxSpanKind kind) { return kind == SyntaxSpanKind::Atomic || kind == SyntaxSpanKind::Literal; }
+
     static bool isLeafSpan(const Span & span) { return span.children.empty() && span.range.last - span.range.first == 1; }
 
     /// `region_spans` are the spans directly inside `range`.
@@ -288,7 +294,16 @@ private:
 
         /// The parsers delegate to each other, so there are usually many spans for the same tokens.
         while (region_spans.size() == 1 && spans[region_spans.front()].range == range)
-            region_spans = spans[region_spans.front()].children;
+        {
+            const Span & span = spans[region_spans.front()];
+            if (span.kind == SyntaxSpanKind::Literal)
+            {
+                const size_t leaf = addLeaf(text);
+                nodes[leaf].literal = range;
+                return leaf;
+            }
+            region_spans = span.children;
+        }
 
         const Items items = splitIntoItems(range, region_spans, in_brackets);
 
@@ -580,10 +595,10 @@ private:
     bool isName(const Span & span) const
     {
         const Span * current = &span;
-        while (current->kind != SyntaxSpanKind::Atomic && current->children.size() == 1
+        while (!isAtomic(current->kind) && current->children.size() == 1
             && spans[current->children.front()].range == current->range)
             current = &spans[current->children.front()];
-        return current->kind == SyntaxSpanKind::Atomic || isLeafSpan(*current);
+        return isAtomic(current->kind) || isLeafSpan(*current);
     }
 
     size_t endOfPart(std::span<const Item> items, size_t i) const
@@ -648,7 +663,7 @@ private:
         }
         else
         {
-            node = buildRegion({element_begin, text.end}, element.range, spans[element.span].children);
+            node = buildRegion({element_begin, text.end}, element.range, {&element.span, 1});
         }
 
         if (text_items == 0)
@@ -715,6 +730,24 @@ private:
         return text;
     }
 
+    std::optional<Field> readLiteral(TokenRange range) const
+    {
+        if (range.empty())
+            return std::nullopt;
+
+        const std::string_view text = textOf(range);
+        Tokens literal_tokens(text.data(), text.data() + text.size());
+        IParser::Pos pos(literal_tokens, /*max_depth_=*/ 0, /*max_backtracks_=*/ 0);
+        Expected expected;
+        ASTPtr ast;
+        if (ParserLiteral().parse(pos, ast, expected) && pos->isEnd())
+            return std::move(ast->as<ASTLiteral &>().value);
+
+        /// A number can be out of range of all the types that the parser knows about: `1e1000::Decimal512(0)`.
+        /// It is only valid before `::`, where it is taken as a string.
+        return Field(String(text));
+    }
+
     SyntaxTree linearize(size_t root) const
     {
         SyntaxTree res;
@@ -736,7 +769,7 @@ private:
             const Node & node = nodes[entry.node];
             const size_t id = res.size();
             const std::string_view value = entry.node == inline_data ? node.value.view() : trimWhitespace(node.value.view());
-            res.push_back({.value = value, .relation = node.relation.view(), .parent = entry.parent});
+            res.push_back({.value = value, .relation = node.relation.view(), .parent = entry.parent, .literal = readLiteral(node.literal)});
 
             for (auto it = node.children.rbegin(); it != node.children.rend(); ++it)
                 stack.push_back({*it, id});

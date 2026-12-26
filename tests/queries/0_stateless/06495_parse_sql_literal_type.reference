@@ -1,0 +1,105 @@
+┌─id─┬─val────┬─parent─┬─relation─┬─literal_type──────┐
+│  1 │        │   ᴺᵁᴸᴸ │          │ ᴺᵁᴸᴸ              │
+│  2 │ SELECT │      1 │ ,        │ ᴺᵁᴸᴸ              │
+│  3 │ a      │      2 │          │ ᴺᵁᴸᴸ              │
+│  4 │ 1      │      2 │          │ UInt8             │
+│  5 │ FROM   │      1 │          │ ᴺᵁᴸᴸ              │
+│  6 │ t      │      5 │          │ ᴺᵁᴸᴸ              │
+│  7 │ WHERE  │      1 │ AND      │ ᴺᵁᴸᴸ              │
+│  8 │        │      7 │ =        │ ᴺᵁᴸᴸ              │
+│  9 │ x      │      8 │          │ ᴺᵁᴸᴸ              │
+│ 10 │ '1'    │      8 │          │ String            │
+│ 11 │        │      7 │ IN       │ ᴺᵁᴸᴸ              │
+│ 12 │ y      │     11 │          │ ᴺᵁᴸᴸ              │
+│ 13 │ (      │     11 │          │ ᴺᵁᴸᴸ              │
+│ 14 │        │     13 │ ,        │ ᴺᵁᴸᴸ              │
+│ 15 │ 1.5    │     14 │          │ Float64           │
+│ 16 │ NULL   │     14 │          │ Nullable(Nothing) │
+│ 17 │ )      │     13 │          │ ᴺᵁᴸᴸ              │
+└────┴────────┴────────┴──────────┴───────────────────┘
+-- the same types as the server gives to the literals
+0	UInt8
+255	UInt8
+256	UInt16
+65536	UInt32
+4294967296	UInt64
+18446744073709551615	UInt64
+18446744073709551616	Float64
+-1	Int8
+- 1	Int8
+-129	Int16
+-9223372036854775808	Int64
+1_000	UInt16
+0xFF	UInt8
+0b11	UInt8
+1.	Float64
+.5	Float64
+-1.5	Float64
+1e3	Float64
+inf	Float64
+nan	Float64
+true	Bool
+FALSE	Bool
+NULL	Nullable(Nothing)
+\'a\'	String
+\'\'	String
+$a$b$a$	String
+x\'41\'	String
+b\'01\'	String
+1
+-- elements of collections, arguments, and everything that is not an expression
+Row 1:
+──────
+query:                    SELECT [1, -2, NULL], (3, 'a'), [[4], [x]], [], ()
+arrayMap(lam⋯ql(query))): [('1','UInt8'),('-2','Int8'),('NULL','Nullable(Nothing)'),('3','UInt8'),('\'a\'','String'),('4','UInt8')]
+
+Row 2:
+──────
+query:                    SELECT f(1, 'a')(2), arr[3], t.4, 5 AS c, (6), -x, - (7)
+arrayMap(lam⋯ql(query))): [('1','UInt8'),('\'a\'','String'),('2','UInt8'),('3','UInt8'),('4','UInt8'),('5','UInt8'),('6','UInt8'),('7','UInt8')]
+
+Row 3:
+──────
+query:                    SELECT 1::Int8, -1.5::Decimal(3, 1), '5'::Int8, [1, 2]::Array(UInt8), (1, 'a', NULL)::Tuple(UInt8, String, Nullable(UInt8)), (1 + 2)::Int8
+arrayMap(lam⋯ql(query))): [('1','UInt8'),('-1.5','Float64'),('3','UInt8'),('1','UInt8'),('\'5\'','String'),('1','UInt8'),('2','UInt8'),('1','UInt8'),('\'a\'','String'),('NULL','Nullable(Nothing)'),('1','UInt8'),('2','UInt8')]
+
+Row 4:
+──────
+query:                    SELECT DATE '2020-01-01', INTERVAL 1 DAY, INTERVAL '1' DAY, x LIKE 'a' ESCAPE '#'
+arrayMap(lam⋯ql(query))): [('\'2020-01-01\'','String'),('1','UInt8'),('\'1\'','String'),('\'a\'','String'),('\'#\'','String')]
+
+Row 5:
+──────
+query:                    SELECT /* 1 */ 2 /* 3 */ FROM t LIMIT 4 OFFSET 5 SETTINGS a = 6, b = '7'
+arrayMap(lam⋯ql(query))): [('2','UInt8'),('4','UInt8'),('5','UInt8'),('6','UInt8'),('\'7\'','String')]
+
+Row 6:
+──────
+query:                    SELECT "a", `1`, {x:UInt8}, @@max_threads FROM 'table' FORMAT Null
+arrayMap(lam⋯ql(query))): []
+
+Row 7:
+──────
+query:                    CREATE TABLE t (a Enum8('x' = 1) DEFAULT 'x' COMMENT 'c' CODEC(ZSTD(3)), b INT(11) NULL, INDEX i a TYPE minmax GRANULARITY 4) ENGINE = MergeTree
+arrayMap(lam⋯ql(query))): [('\'x\'','String'),('1','UInt8'),('\'x\'','String'),('\'c\'','String'),('3','UInt8'),('11','UInt8'),('4','UInt8')]
+
+Row 8:
+──────
+query:                    ATTACH TABLE t UUID '00000000-0000-0000-0000-000000000001' (a Enum('x' = -1, 'y')) ENGINE = Log
+arrayMap(lam⋯ql(query))): [('\'00000000-0000-0000-0000-000000000001\'','String'),('\'x\'','String'),('-1','Int8'),('\'y\'','String')]
+
+Row 9:
+───────
+query:                    SELECT * FROM t SAMPLE 1/2 OFFSET 0.5
+arrayMap(lam⋯ql(query))): [('1','UInt8'),('2','UInt8'),('0.5','Float64')]
+
+Row 10:
+───────
+query:                    INSERT INTO t VALUES (1, 'x')
+arrayMap(lam⋯ql(query))): []
+-- too large for the types that the parser knows about, such a literal is read as a string
+1e1000	String
+-- replace literals with parameters
+SELECT a + {p4:UInt8} FROM t WHERE b = {p9:String} LIMIT {p11:UInt8}
+-- rendering does not depend on the type
+SELECT 1, a	SELECT 1, a	SELECT 1, a

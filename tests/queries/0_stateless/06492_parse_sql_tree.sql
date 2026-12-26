@@ -23,6 +23,6 @@ SELECT * FROM parse_sql('SET a = 1, b = 2') ORDER BY id FORMAT PrettyCompactMono
 SELECT * FROM parse_sql('INSERT INTO t (a, b) VALUES (1, ''x''), (2, '';'')') ORDER BY id FORMAT PrettyCompactMonoBlock;
 
 SELECT '-- the regular function returns the same';
-SELECT parse_sql('SELECT 1 UNION ALL SELECT 2') = (SELECT groupArray((id, val, parent, relation)) FROM parse_sql('SELECT 1 UNION ALL SELECT 2'));
+SELECT parse_sql('SELECT 1 UNION ALL SELECT 2') = (SELECT groupArray((id, val, parent, relation, literal_type)) FROM parse_sql('SELECT 1 UNION ALL SELECT 2'));
 SELECT toTypeName(parse_sql('SELECT 1')) SETTINGS print_pretty_type_names = 0;
 SELECT x, parse_sql(x) FROM values('x Nullable(String)', ('SELECT 1'), (NULL)) ORDER BY x;

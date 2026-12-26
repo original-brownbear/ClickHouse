@@ -186,25 +186,31 @@ static bool parseDecimal(const char * pos, const char * end, ASTSampleRatio::Rat
   * Example:
   * 123.0 / 456e0
   */
-bool ParserSampleRatio::parseImpl(Pos & pos, ASTPtr & node, Expected &)
+bool ParserSampleRatio::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ASTSampleRatio::Rational numerator;
     ASTSampleRatio::Rational denominator;
     ASTSampleRatio::Rational res;
 
+    Pos begin = pos;
     if (!parseDecimal(pos->begin, pos->end, numerator))
         return false;
     ++pos;
+    expected.recordSpan(begin, pos, SyntaxSpanKind::Literal);
 
     bool has_slash = pos->type == TokenType::Slash;
 
     if (has_slash)
     {
+        begin = pos;
         ++pos;
+        expected.recordSpan(begin, pos, SyntaxSpanKind::Infix);
 
+        begin = pos;
         if (!parseDecimal(pos->begin, pos->end, denominator))
             return false;
         ++pos;
+        expected.recordSpan(begin, pos, SyntaxSpanKind::Literal);
 
         res.numerator = saturatingMultiply(numerator.numerator, denominator.denominator);
         res.denominator = saturatingMultiply(numerator.denominator, denominator.numerator);

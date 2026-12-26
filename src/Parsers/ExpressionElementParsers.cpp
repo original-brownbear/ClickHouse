@@ -558,6 +558,7 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     ASTs params;
 
     bool is_first = true;
+    const Pos name_begin = pos;
     Pos begin = pos;
     while (true)
     {
@@ -610,6 +611,9 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     ParserKeyword s_uuid(Keyword::UUID);
     UUID uuid = UUIDHelpers::Nil;
     bool has_uuid_clause = false;
+
+    if (options.allow_uuid_clause)
+        expected.recordSpan(name_begin, pos, SyntaxSpanKind::Atomic);
 
     if (options.allow_uuid_clause && s_uuid.ignore(pos, expected))
     {
@@ -1666,8 +1670,34 @@ static bool readCollectionOfLiteralsBeforeCast(IParser::Pos & pos, LiteralAsText
     return false;
 }
 
+/// The literals before `::` are read as text, without the parsers that would record them.
+static void recordSpansOfLiteralsBeforeCast(IParser::Pos begin, const IParser::Pos & end, Expected & expected)
+{
+    auto is_separator = [](TokenType type)
+    {
+        using enum TokenType;
+        return isOneOf<OpeningSquareBracket, OpeningRoundBracket, ClosingSquareBracket, ClosingRoundBracket, Comma>(type);
+    };
+
+    while (begin < end)
+    {
+        if (is_separator(begin->type))
+        {
+            ++begin;
+            continue;
+        }
+
+        /// There can be a sign before a number.
+        const IParser::Pos literal_begin = begin;
+        while (begin < end && !is_separator(begin->type))
+            ++begin;
+        expected.recordSpan(literal_begin, begin, SyntaxSpanKind::Literal);
+    }
+}
+
 bool ParserCastOperator::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
+    const Pos literal_begin = pos;
     LiteralAsText literal;
     if (isOneOf<TokenType::OpeningSquareBracket, TokenType::OpeningRoundBracket>(pos->type))
     {
@@ -1677,8 +1707,15 @@ bool ParserCastOperator::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     else if (!parseLiteralAsText(pos, literal))
         return false;
 
+    const Pos literal_end = pos;
     if (!ParserToken(TokenType::DoubleColon).ignore(pos, expected))
         return false;
+
+    if (expected.span_recorder) [[unlikely]]
+    {
+        recordSpansOfLiteralsBeforeCast(literal_begin, literal_end, expected);
+        expected.recordSpan(literal_end, pos, SyntaxSpanKind::Infix);
+    }
 
     std::optional<String> type_text = parseDataTypeAsText(pos, expected);
     if (!type_text)

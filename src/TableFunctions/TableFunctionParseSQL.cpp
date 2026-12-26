@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/FieldToDataType.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
@@ -82,6 +83,7 @@ ColumnsDescription TableFunctionParseSQL::getActualTableStructure(ContextPtr /*c
         {"val", make_intrusive<DataTypeString>()},
         {"parent", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>())},
         {"relation", make_intrusive<DataTypeString>()},
+        {"literal_type", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>())},
     };
 }
 
@@ -113,6 +115,7 @@ StoragePtr TableFunctionParseSQL::executeImpl(
         data[1]->insertData(tree[i].value.data(), tree[i].value.size());
         data[2]->insert(tree[i].parent ? Field(*tree[i].parent + 1) : Field());
         data[3]->insertData(tree[i].relation.data(), tree[i].relation.size());
+        data[4]->insert(tree[i].literal ? Field(applyVisitor(FieldToDataType(), *tree[i].literal)->getName()) : Field());
     }
     block.setColumns(std::move(data));
 
@@ -151,10 +154,13 @@ A table with the columns:
 - `val` ([String](/reference/data-types/string)) — The text of the node that goes before its children, or the whole text if there are no children. Without leading and trailing whitespace.
 - `parent` ([Nullable(UInt64)](/reference/data-types/nullable)) — The `id` of the parent node, `NULL` for the root.
 - `relation` ([String](/reference/data-types/string)) — What stands in the query between the children of the node, for example `UNION ALL`, `INNER JOIN`, `AND` or a comma. It is empty if there is nothing between the children, or if there are less than two of them.
+- `literal_type` ([Nullable(String)](/reference/data-types/nullable)) — If the node is a literal, i.e. a number, a string, a `Bool` or a `NULL`, the name of the type that ClickHouse gives to it, the same as `toTypeName` returns. `NULL` for all other nodes.
 
 The text of a node is its `val` followed by the texts of its children, with `relation` between every two of them, separated by whitespace where it is needed.
 
 `relation` is written the same way as in the query, use `upper` for a case-insensitive comparison. Comments around it are in `val` of the neighbouring nodes. Operators that are not the same, such as `UNION ALL` and `UNION DISTINCT` in one query, become nested nodes.
+
+The type of a literal is one of the possible ones: `1` is `UInt8`, but it can be inserted into a column of any numeric type. The literal `NULL` has the type `Nullable(Nothing)`. An array or a tuple is not a single node, so `literal_type` is set for its elements only. It is not set for query parameters such as `{x:UInt8}`.
 
 The data of an `INSERT` query with inline data is not parsed and is a single node. Whitespace can be significant in it, so its `val` is not trimmed.
 
@@ -165,26 +171,40 @@ SELECT * FROM parse_sql('SELECT a, b FROM t1 INNER JOIN t2 ON t1.id = t2.id WHER
 ```
 
 ```response title="Response"
-┌─id─┬─val────┬─parent─┬─relation───┐
-│  1 │        │   ᴺᵁᴸᴸ │            │
-│  2 │ SELECT │      1 │ ,          │
-│  3 │ a      │      2 │            │
-│  4 │ b      │      2 │            │
-│  5 │ FROM   │      1 │ INNER JOIN │
-│  6 │ t1     │      5 │            │
-│  7 │        │      5 │            │
-│  8 │ t2     │      7 │            │
-│  9 │ ON     │      7 │ =          │
-│ 10 │ t1.id  │      9 │            │
-│ 11 │ t2.id  │      9 │            │
-│ 12 │ WHERE  │      1 │ AND        │
-│ 13 │        │     12 │ >          │
-│ 14 │ a      │     13 │            │
-│ 15 │ 1      │     13 │            │
-│ 16 │        │     12 │ <          │
-│ 17 │ b      │     16 │            │
-│ 18 │ 2      │     16 │            │
-└────┴────────┴────────┴────────────┘
+┌─id─┬─val────┬─parent─┬─relation───┬─literal_type─┐
+│  1 │        │   ᴺᵁᴸᴸ │            │ ᴺᵁᴸᴸ         │
+│  2 │ SELECT │      1 │ ,          │ ᴺᵁᴸᴸ         │
+│  3 │ a      │      2 │            │ ᴺᵁᴸᴸ         │
+│  4 │ b      │      2 │            │ ᴺᵁᴸᴸ         │
+│  5 │ FROM   │      1 │ INNER JOIN │ ᴺᵁᴸᴸ         │
+│  6 │ t1     │      5 │            │ ᴺᵁᴸᴸ         │
+│  7 │        │      5 │            │ ᴺᵁᴸᴸ         │
+│  8 │ t2     │      7 │            │ ᴺᵁᴸᴸ         │
+│  9 │ ON     │      7 │ =          │ ᴺᵁᴸᴸ         │
+│ 10 │ t1.id  │      9 │            │ ᴺᵁᴸᴸ         │
+│ 11 │ t2.id  │      9 │            │ ᴺᵁᴸᴸ         │
+│ 12 │ WHERE  │      1 │ AND        │ ᴺᵁᴸᴸ         │
+│ 13 │        │     12 │ >          │ ᴺᵁᴸᴸ         │
+│ 14 │ a      │     13 │            │ ᴺᵁᴸᴸ         │
+│ 15 │ 1      │     13 │            │ UInt8        │
+│ 16 │        │     12 │ <          │ ᴺᵁᴸᴸ         │
+│ 17 │ b      │     16 │            │ ᴺᵁᴸᴸ         │
+│ 18 │ 2      │     16 │            │ UInt8        │
+└────┴────────┴────────┴────────────┴──────────────┘
+```
+
+Find the literals of a query:
+
+```sql title="Query"
+SELECT val, literal_type FROM parse_sql('SELECT a + 1.5 FROM t WHERE b = ''x'' LIMIT 10') WHERE literal_type IS NOT NULL;
+```
+
+```response title="Response"
+┌─val─┬─literal_type─┐
+│ 1.5 │ Float64      │
+│ 'x' │ String       │
+│ 10  │ UInt8        │
+└─────┴──────────────┘
 ```
 
 Change the query and render it back:
@@ -202,13 +222,13 @@ FROM parse_sql('SELECT * FROM t1 INNER JOIN t2 USING (id)');
 )DOCS_MD",
          .syntax = "parse_sql(query)",
          .examples = {{"simple", "SELECT * FROM parse_sql('SELECT 1 UNION ALL SELECT 2')", R"(
-┌─id─┬─val────┬─parent─┬─relation──┐
-│  1 │        │   ᴺᵁᴸᴸ │ UNION ALL │
-│  2 │ SELECT │      1 │           │
-│  3 │ 1      │      2 │           │
-│  4 │ SELECT │      1 │           │
-│  5 │ 2      │      4 │           │
-└────┴────────┴────────┴───────────┘
+┌─id─┬─val────┬─parent─┬─relation──┬─literal_type─┐
+│  1 │        │   ᴺᵁᴸᴸ │ UNION ALL │ ᴺᵁᴸᴸ         │
+│  2 │ SELECT │      1 │           │ ᴺᵁᴸᴸ         │
+│  3 │ 1      │      2 │           │ UInt8        │
+│  4 │ SELECT │      1 │           │ ᴺᵁᴸᴸ         │
+│  5 │ 2      │      4 │           │ UInt8        │
+└────┴────────┴────────┴───────────┴──────────────┘
 )"}},
          .introduced_in = {27, 1},
          .category = FunctionDocumentation::Category::TableFunction},
