@@ -5,6 +5,7 @@
 #include <Parsers/SyntaxSpanRecorder.h>
 #include <Parsers/parseQuery.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
@@ -27,8 +28,9 @@ namespace
 /** Builds the tree from the text of a query and the spans recorded while it was parsed.
   *
   * Every function that builds a node receives the range of bytes the node has to represent, along with the tokens inside it,
-  * and splits this range without gaps between the value, the relation and the children. That is why the text of the tree is
-  * always equal to the text of the query, whatever the recorded spans are: they only affect the shape of the tree.
+  * and splits this range without gaps between the value, the relation and the children. That is why the tree always has all
+  * the tokens of the query, whatever the recorded spans are: they only affect the shape of the tree.
+  * Whitespace is removed at the very end.
   */
 class SyntaxTreeBuilder
 {
@@ -52,6 +54,7 @@ public:
         if (structured_end != end)
         {
             const size_t data = addLeaf({structured_end, end});
+            inline_data = data;
             if (nodes[root].relation.empty())
                 nodes[root].children.push_back(data);
             else
@@ -167,6 +170,7 @@ private:
     Indexes closing_brackets;
     VectorWithMemoryTracking<Span> spans;
     VectorWithMemoryTracking<Node> nodes;
+    std::optional<size_t> inline_data;
 
     void tokenize()
     {
@@ -561,13 +565,15 @@ private:
 
     static bool isText(const Item & item) { return item.type == Item::Type::Text; }
 
+    bool isAdjacent(const Item & left, const Item & right) const { return endOf(left.range) == beginOf(right.range); }
+
     /// `f(`: a name with the brackets right after it.
     bool isCall(std::span<const Item> items, size_t i) const
     {
         return i + 1 < items.size()
             && items[i].type == Item::Type::Span
             && items[i + 1].type == Item::Type::Brackets
-            && endOf(items[i].range) == beginOf(items[i + 1].range)
+            && isAdjacent(items[i], items[i + 1])
             && isName(spans[items[i].span]);
     }
 
@@ -586,7 +592,14 @@ private:
             ++i;
         if (i == items.size())
             return i;
-        return isCall(items, i) ? i + 2 : i + 1;
+        if (!isCall(items, i))
+            return i + 1;
+
+        /// `quantile(0.9)(x)` has more than one pair of brackets.
+        i += 2;
+        while (i < items.size() && items[i].type == Item::Type::Brackets && isAdjacent(items[i - 1], items[i]))
+            ++i;
+        return i;
     }
 
     size_t countParts(std::span<const Item> items) const
@@ -611,10 +624,19 @@ private:
 
         size_t node = 0;
         bool is_brackets = false;
-        if (text_items + 2 == items.size())
+        if (text_items + 1 < items.size())
         {
-            const Item & brackets = items.back();
-            node = buildBrackets({beginOf(brackets.range), text.end}, brackets);
+            const auto brackets = items.subspan(text_items + 1);
+            for (size_t i = 0; i < brackets.size(); ++i)
+            {
+                const bool is_last = i + 1 == brackets.size();
+                const char * brackets_end = is_last ? text.end : endOf(brackets[i].range);
+                const size_t current = buildBrackets({beginOf(brackets[i].range), brackets_end}, brackets[i]);
+                if (i == 0)
+                    node = current;
+                else
+                    appendBrackets(node, current);
+            }
             extendToTheLeft(node, element_begin);
         }
         else if (element.type == Item::Type::Brackets)
@@ -634,7 +656,11 @@ private:
 
         /// `WHERE a AND b` is one node, there is no need in a separate node without a value for `a AND b`.
         /// And if there is only a keyword before the brackets, it is a part of what opens them: `IN (`.
-        if (nodes[node].value.empty() || is_brackets)
+        /// The same if the brackets are an element of their own, but are written together with the keyword: `CODEC(`.
+        const bool is_opened_by_text = text_items > 0 && endOf(items[text_items - 1].range) == element_begin
+            && nodes[node].value.view().starts_with('(');
+
+        if (nodes[node].value.empty() || is_brackets || is_opened_by_text)
         {
             extendToTheLeft(node, text.begin);
             return node;
@@ -669,6 +695,26 @@ private:
         return addNode({text.begin, inside_begin}, {inside_begin, inside_begin}, std::move(children));
     }
 
+    /// Make one node of `f(x)` and `(y)`: the closing bracket and the next opening one become a single text `)(`.
+    void appendBrackets(size_t node, size_t next)
+    {
+        const size_t closing = nodes[node].children.empty() ? node : nodes[node].children.back();
+        chassert(nodes[closing].value.end == nodes[next].value.begin);
+        nodes[closing].value.end = nodes[next].value.end;
+
+        const Indexes children = std::move(nodes[next].children);
+        nodes[node].children.insert(nodes[node].children.end(), children.begin(), children.end());
+    }
+
+    static std::string_view trimWhitespace(std::string_view text)
+    {
+        while (!text.empty() && isWhitespaceASCII(text.front()))
+            text.remove_prefix(1);
+        while (!text.empty() && isWhitespaceASCII(text.back()))
+            text.remove_suffix(1);
+        return text;
+    }
+
     SyntaxTree linearize(size_t root) const
     {
         SyntaxTree res;
@@ -689,7 +735,8 @@ private:
 
             const Node & node = nodes[entry.node];
             const size_t id = res.size();
-            res.push_back({.value = node.value.view(), .relation = node.relation.view(), .parent = entry.parent});
+            const std::string_view value = entry.node == inline_data ? node.value.view() : trimWhitespace(node.value.view());
+            res.push_back({.value = value, .relation = node.relation.view(), .parent = entry.parent});
 
             for (auto it = node.children.rbegin(); it != node.children.rend(); ++it)
                 stack.push_back({*it, id});
@@ -699,6 +746,29 @@ private:
     }
 };
 
+}
+
+/** Inline data starts after the whitespace that follows the format name, up to the first line break. This whitespace is
+  * significant: without the line break, a tab in the beginning of the data would be skipped, and `FORMAT CSV ;` is valid,
+  * unlike `FORMAT CSV;`. So it is represented together with the data, unless a single space does the same.
+  */
+static const char * extendInlineDataToTheLeft(const char * data, std::string_view query)
+{
+    const char * begin = data;
+    while (begin > query.data() && isWhitespaceASCII(begin[-1]))
+        --begin;
+
+    /// Whitespace is never significant for `VALUES`.
+    static constexpr std::string_view values = "values";
+    const std::string_view before{query.data(), static_cast<size_t>(begin - query.data())};
+    if (before.size() >= values.size() && equalsCaseInsensitive(before.substr(before.size() - values.size()), values))
+        return data;
+
+    const bool is_single_space = data - begin == 1 && *begin == ' ';
+    if (is_single_space && !isWhitespaceASCII(*data) && *data != ';')
+        return data;
+
+    return begin;
 }
 
 SyntaxTree parseSQLToSyntaxTree(
@@ -737,7 +807,79 @@ SyntaxTree parseSQLToSyntaxTree(
         throw Exception::createDeprecated(error_message, ErrorCodes::SYNTAX_ERROR);
 
     const char * data = getInsertData(ast);
+    if (data)
+        data = extendInlineDataToTheLeft(data, query);
     return SyntaxTreeBuilder(query, data ? data : end).build(recorder.getSpans());
+}
+
+namespace
+{
+
+/// Whether the text ends with a comment that lasts until the end of the line.
+bool endsWithLineComment(std::string_view text)
+{
+    if (!text.contains("--") && !text.contains("//") && !text.contains('#'))
+        return false;
+
+    Lexer lexer(text.data(), text.data() + text.size());
+    Token last{};
+    for (Token token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
+        last = token;
+
+    const std::string_view last_text{last.begin, last.size()};
+    return last.type == TokenType::Comment && !last_text.starts_with("/*") && !last_text.ends_with('\n');
+}
+
+/// The style only, regardless of whether the texts can be glued.
+bool isWrittenTogether(std::string_view left, SyntaxTreeTextRole left_role, std::string_view right, bool right_is_relation)
+{
+    const char last = left.back();
+    const char first = right.front();
+
+    if (last == '(' || last == '[' || last == '{' || left == "@")
+        return true;
+    if (first == ')' || first == ']' || first == '}' || first == ',' || first == ';')
+        return true;
+
+    auto is_tight_relation = [](std::string_view text) { return text == "." || text == "::"; };
+    if (left_role == SyntaxTreeTextRole::Relation)
+        return is_tight_relation(left);
+    if (right_is_relation)
+        return is_tight_relation(right);
+
+    /// An unary operator.
+    if (left_role == SyntaxTreeTextRole::OpenValue)
+        return last == '-' || last == '+' || last == '.' || left.ends_with("−");
+
+    /// `arr[1]`, `t.*`, `user@host`. But not `.5`, `5.` and `@@variable`.
+    if (first == '[')
+        return true;
+    if (first == '.')
+        return right.size() == 1 || !isNumericASCII(right[1]);
+    return first == '@' && !right.starts_with("@@");
+}
+
+}
+
+std::string_view getSyntaxTreeSeparator(
+    char before_left, std::string_view left, SyntaxTreeTextRole left_role, std::string_view right, bool right_is_relation)
+{
+    chassert(!left.empty() && !right.empty());
+
+    if (endsWithLineComment(left))
+        return right.starts_with('\n') ? "" : "\n";
+
+    const char last = left.back();
+    const char first = right.front();
+
+    if (isWhitespaceASCII(last) || isWhitespaceASCII(first))
+        return "";
+
+    const bool would_glue = (isWordCharASCII(last) && isWordCharASCII(first))
+        || (last == '-' && (first == '-' || first == '>'))
+        /// `1 .*` is not the same as `1.*`, unless it is an element of a tuple: `t.1.*`.
+        || (isNumericASCII(left.front()) && first == '.' && before_left != '.');
+    return isWrittenTogether(left, left_role, right, right_is_relation) && !would_glue ? "" : " ";
 }
 
 }

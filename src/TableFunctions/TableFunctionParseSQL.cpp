@@ -129,7 +129,7 @@ void registerTableFunctionParseSQL(TableFunctionFactory & factory)
         {.description = R"DOCS_MD(
 Parses an SQL query and returns its syntax tree as a table, one row per node.
 
-The tree is lossless: whitespace, comments, and the case of keywords are preserved, and the function [`sql_to_str`](/reference/functions/regular-functions/other-functions#sql_to_str) renders it back to exactly the same text.
+Everything except the whitespace between the nodes is preserved, including comments and the case of keywords. The function [`sql_to_str`](/reference/functions/regular-functions/other-functions#sql_to_str) renders the tree back to a query with the same tokens. The whitespace between the nodes is normalized to a style close to that of `formatQuerySingleLine`, so the text is exactly the same if the query is already written in this style, without redundant whitespace.
 
 There is also a regular function [`parse_sql`](/reference/functions/regular-functions/other-functions#parse_sql), which returns the same rows as an array. Use it to parse queries stored in a table.
 
@@ -148,15 +148,15 @@ parse_sql(query)
 A table with the columns:
 
 - `id` ([UInt64](/reference/data-types/int-uint)) — The unique identifier of the node. The order of the identifiers is the order of the nodes in the text of the query.
-- `val` ([String](/reference/data-types/string)) — The text of the node that goes before its children, or the whole text if there are no children.
+- `val` ([String](/reference/data-types/string)) — The text of the node that goes before its children, or the whole text if there are no children. Without leading and trailing whitespace.
 - `parent` ([Nullable(UInt64)](/reference/data-types/nullable)) — The `id` of the parent node, `NULL` for the root.
 - `relation` ([String](/reference/data-types/string)) — What stands in the query between the children of the node, for example `UNION ALL`, `INNER JOIN`, `AND` or a comma. It is empty if there is nothing between the children, or if there are less than two of them.
 
-The text of a node is its `val` followed by the texts of its children, with `relation` between every two of them.
+The text of a node is its `val` followed by the texts of its children, with `relation` between every two of them, separated by whitespace where it is needed.
 
-`relation` is written the same way as in the query, use `upper` for a case-insensitive comparison. Whitespace and comments around it are in `val` of the neighbouring nodes, use `trim` to get rid of the whitespace. Operators that are not the same, such as `UNION ALL` and `UNION DISTINCT` in one query, become nested nodes.
+`relation` is written the same way as in the query, use `upper` for a case-insensitive comparison. Comments around it are in `val` of the neighbouring nodes. Operators that are not the same, such as `UNION ALL` and `UNION DISTINCT` in one query, become nested nodes.
 
-The data of an `INSERT` query with inline data is not parsed and is a single node.
+The data of an `INSERT` query with inline data is not parsed and is a single node. Whitespace can be significant in it, so its `val` is not trimmed.
 
 ## Examples {#examples}
 
@@ -165,26 +165,26 @@ SELECT * FROM parse_sql('SELECT a, b FROM t1 INNER JOIN t2 ON t1.id = t2.id WHER
 ```
 
 ```response title="Response"
-┌─id─┬─val─────┬─parent─┬─relation───┐
-│  1 │         │   ᴺᵁᴸᴸ │            │
-│  2 │ SELECT  │      1 │ ,          │
-│  3 │ a       │      2 │            │
-│  4 │  b      │      2 │            │
-│  5 │  FROM   │      1 │ INNER JOIN │
-│  6 │ t1      │      5 │            │
-│  7 │         │      5 │            │
-│  8 │ t2      │      7 │            │
-│  9 │  ON     │      7 │ =          │
-│ 10 │ t1.id   │      9 │            │
-│ 11 │  t2.id  │      9 │            │
-│ 12 │  WHERE  │      1 │ AND        │
-│ 13 │         │     12 │ >          │
-│ 14 │ a       │     13 │            │
-│ 15 │  1      │     13 │            │
-│ 16 │         │     12 │ <          │
-│ 17 │ b       │     16 │            │
-│ 18 │  2      │     16 │            │
-└────┴─────────┴────────┴────────────┘
+┌─id─┬─val────┬─parent─┬─relation───┐
+│  1 │        │   ᴺᵁᴸᴸ │            │
+│  2 │ SELECT │      1 │ ,          │
+│  3 │ a      │      2 │            │
+│  4 │ b      │      2 │            │
+│  5 │ FROM   │      1 │ INNER JOIN │
+│  6 │ t1     │      5 │            │
+│  7 │        │      5 │            │
+│  8 │ t2     │      7 │            │
+│  9 │ ON     │      7 │ =          │
+│ 10 │ t1.id  │      9 │            │
+│ 11 │ t2.id  │      9 │            │
+│ 12 │ WHERE  │      1 │ AND        │
+│ 13 │        │     12 │ >          │
+│ 14 │ a      │     13 │            │
+│ 15 │ 1      │     13 │            │
+│ 16 │        │     12 │ <          │
+│ 17 │ b      │     16 │            │
+│ 18 │ 2      │     16 │            │
+└────┴────────┴────────┴────────────┘
 ```
 
 Change the query and render it back:
@@ -202,13 +202,13 @@ FROM parse_sql('SELECT * FROM t1 INNER JOIN t2 USING (id)');
 )DOCS_MD",
          .syntax = "parse_sql(query)",
          .examples = {{"simple", "SELECT * FROM parse_sql('SELECT 1 UNION ALL SELECT 2')", R"(
-┌─id─┬─val──────┬─parent─┬─relation──┐
-│  1 │          │   ᴺᵁᴸᴸ │ UNION ALL │
-│  2 │ SELECT   │      1 │           │
-│  3 │ 1        │      2 │           │
-│  4 │  SELECT  │      1 │           │
-│  5 │ 2        │      4 │           │
-└────┴──────────┴────────┴───────────┘
+┌─id─┬─val────┬─parent─┬─relation──┐
+│  1 │        │   ᴺᵁᴸᴸ │ UNION ALL │
+│  2 │ SELECT │      1 │           │
+│  3 │ 1      │      2 │           │
+│  4 │ SELECT │      1 │           │
+│  5 │ 2      │      4 │           │
+└────┴────────┴────────┴───────────┘
 )"}},
          .introduced_in = {27, 1},
          .category = FunctionDocumentation::Category::TableFunction},

@@ -296,17 +296,34 @@ private:
         if (root == none)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {}: there is no node without a parent", name);
 
-        auto append = [&](const ColumnString & column, size_t node)
+        /// The last non-empty text and where it comes from.
+        std::string_view last;
+        size_t last_node = none;
+        auto last_role = SyntaxTreeTextRole::Relation;
+
+        auto append = [&](const ColumnString & column, size_t node, bool is_relation)
         {
             const std::string_view data = column.getDataAt(order[node]);
             budget.charge(data.size());
+            if (data.empty())
+                return;
+
+            if (!last.empty())
+            {
+                const char before_last = text.size() > last.size() ? text[text.size() - last.size() - 1] : '\0';
+                text.append(getSyntaxTreeSeparator(before_last, last, last_role, data, is_relation));
+            }
             text.append(data);
+
+            last = data;
+            last_node = node;
+            last_role = is_relation ? SyntaxTreeTextRole::Relation : SyntaxTreeTextRole::OpenValue;
         };
 
         /// Not recursive: the depth of the tree is up to the user.
         size_t rendered = 1;
         VectorWithMemoryTracking<size_t> path{root};
-        append(rows.values, root);
+        append(rows.values, root, false);
         size_t next = first_child[root];
         while (!path.empty())
         {
@@ -314,16 +331,19 @@ private:
             {
                 ++rendered;
                 path.push_back(next);
-                append(rows.values, next);
+                append(rows.values, next, false);
                 next = first_child[next];
                 continue;
             }
 
             const size_t finished = path.back();
             path.pop_back();
+            if (last_node == finished && last_role == SyntaxTreeTextRole::OpenValue)
+                last_role = SyntaxTreeTextRole::FinishedValue;
+
             next = next_sibling[finished];
             if (next != none)
-                append(rows.relations, path.back());
+                append(rows.relations, path.back(), true);
         }
 
         /// Every node has a parent or is the root, so the unreachable ones are in cycles or below them.
@@ -341,7 +361,7 @@ REGISTER_FUNCTION(ParseSQL)
 Parses an SQL query and returns its syntax tree as an array of nodes.
 The nodes are the same as the rows of the table function [`parse_sql`](/reference/functions/table-functions/parse_sql), see the description of the tree there.
 
-The tree is lossless: whitespace, comments, and the case of keywords are preserved, and `sql_to_str(parse_sql(query)) = query` for every valid query.
+Everything except the whitespace between the nodes is preserved, including comments and the case of keywords, and [`sql_to_str`](#sql_to_str) renders the tree back.
 Throws an exception if the query cannot be parsed.
 )",
         .syntax = "parse_sql(query)",
@@ -352,7 +372,7 @@ Throws an exception if the query cannot be parsed.
         .examples = {{
             "simple",
             "SELECT parse_sql('SELECT 1 UNION ALL SELECT 2')",
-            "[(1,'',NULL,'UNION ALL'),(2,'SELECT ',1,''),(3,'1 ',2,''),(4,' SELECT ',1,''),(5,'2',4,'')]"}},
+            "[(1,'',NULL,'UNION ALL'),(2,'SELECT',1,''),(3,'1',2,''),(4,'SELECT',1,''),(5,'2',4,'')]"}},
         .introduced_in = {27, 1},
         .category = FunctionDocumentation::Category::Other,
     });
@@ -365,6 +385,9 @@ REGISTER_FUNCTION(SQLToStr)
 Renders a syntax tree produced by [`parse_sql`](#parse_sql) back to the text of the query.
 
 The text of a node is its `val` followed by the texts of its children in the order of `id`, with `relation` between every two of them.
+Whitespace is added where it is needed, in a style close to that of `formatQuerySingleLine`, unless there is already whitespace at the edge of `val` or `relation`.
+The result always has the same tokens as the parsed query, and `sql_to_str(parse_sql(query)) = query` if the query is already written in this style, without redundant whitespace.
+
 The result is the text of the only node without a parent. The order of the nodes in the array does not matter, and the result is not checked to be a valid query.
 
 Throws an exception if the nodes do not form a tree. An empty array is rendered as an empty string.
@@ -378,7 +401,7 @@ To render the rows of the table function [`parse_sql`](/reference/functions/tabl
             {"Array(Tuple(id UInt64, val String, parent Nullable(UInt64), relation String))"}}},
         .returned_value = {"The text of the query.", {"String"}},
         .examples = {
-            {"round trip", "SELECT sql_to_str(parse_sql('SELECT  1 -- one'))", "SELECT  1 -- one"},
+            {"round trip", "SELECT sql_to_str(parse_sql('SELECT  a,b   FROM t -- comment'))", "SELECT a, b FROM t -- comment"},
             {"changing a query",
              "SELECT sql_to_str(groupArray((id, val, parent, if(relation = 'UNION ALL', 'UNION DISTINCT', relation)))) FROM parse_sql('SELECT 1 UNION ALL SELECT 2')",
              "SELECT 1 UNION DISTINCT SELECT 2"}},

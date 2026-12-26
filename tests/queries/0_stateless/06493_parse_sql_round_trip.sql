@@ -1,4 +1,4 @@
--- `sql_to_str(parse_sql(query)) = query`, byte by byte.
+-- `sql_to_str(parse_sql(query))` has the same tokens as `query`, and is equal to it if there is no redundant whitespace.
 DROP TABLE IF EXISTS queries;
 CREATE TABLE queries (id UInt32, query String) ENGINE = Memory;
 
@@ -24,9 +24,25 @@ INSERT INTO queries VALUES
     (19, 'GRANT SELECT(a, b), INSERT ON db.t TO u1, u2 WITH GRANT OPTION'),
     (20, 'DROP TABLE a PARALLEL WITH DROP TABLE b'),
     (21, 'SELECT ''привет'' AS `имя`, \'\\\'\', '''''''' '),
-    (22, 'SELECT 1 − 2');
+    (22, 'SELECT 1 − 2'),
+    (23, 'SELECT 0 .* , - -1, - - x, a.1 .2, .5, 5. , @@max_threads'),
+    (24, 'INSERT INTO t FORMAT CSV ;'),
+    (25, 'INSERT INTO t FORMAT TSV\n\t1\t\n\n'),
+    (26, 'SELECT -- a\n1 -- b\n, -- c\n2 # d\nFROM t -- e');
 
-SELECT id, sql_to_str(parse_sql(query)) = query AS same, length(parse_sql(query)) > 1 AS has_structure FROM queries ORDER BY id;
+CREATE TEMPORARY TABLE rendered AS SELECT id, query, sql_to_str(parse_sql(query)) AS text FROM queries;
+
+-- For every query: the text, whether the tokens are the same, and whether the text is stable.
+WITH q -> arrayMap(t -> substring(q, t.begin + 1, t.end - t.begin), arrayFilter(t -> t.type != 'Whitespace', tokenizeQuery(q))) AS tokens
+SELECT id, text, arrayMap(t -> trimRight(t, '\n'), tokens(query)) = arrayMap(t -> trimRight(t, '\n'), tokens(text)) AS same_tokens, sql_to_str(parse_sql(text)) = text AS stable
+FROM rendered ORDER BY id;
+
+SELECT 'the style is the same as in formatQuerySingleLine';
+SELECT id, text, formatted FROM (SELECT id, formatQuerySingleLine(query) AS formatted, sql_to_str(parse_sql(formatted)) AS text FROM queries WHERE query NOT LIKE 'INSERT%')
+WHERE text != formatted ORDER BY id;
+
+SELECT 'the data of INSERT is not trimmed';
+SELECT toString(text) = query FROM rendered WHERE id = 25;
 
 SELECT 'ids are consecutive and every node goes after its parent';
 SELECT countIf(NOT arrayAll((node, i) -> node.id = i AND if(i = 1, node.parent IS NULL, node.parent < i), nodes, arrayEnumerate(nodes)))
@@ -41,7 +57,7 @@ SELECT 'changing a query';
 SELECT sql_to_str(groupArray((id, val, parent, if(relation = 'INNER JOIN', 'LEFT JOIN', relation))))
 FROM parse_sql('SELECT * FROM t1 INNER JOIN t2 USING (id)');
 
-SELECT sql_to_str(arrayFilter(node -> node.val != ' b', parse_sql('SELECT a, b, c')));
+SELECT sql_to_str(arrayFilter(node -> node.val != 'b', parse_sql('SELECT a, b, c')));
 
 SELECT 'without a query';
 SELECT sql_to_str(parse_sql(CAST(NULL AS Nullable(String)))) = '';
