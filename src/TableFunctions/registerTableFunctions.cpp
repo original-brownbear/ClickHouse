@@ -58,6 +58,7 @@ void registerTableFunctions()
     registerTableFunctionViewIfPermitted(factory);
 
     registerTableFunctionObfuscate(factory);
+    registerTableFunctionParseSQL(factory);
 
 #if USE_MYSQL
     registerTableFunctionMySQL(factory);

@@ -23,6 +23,7 @@ struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
 struct FailedLiteralReadings;
 struct FailedDataTypeReadings;
+class SyntaxSpanRecorder;
 
 namespace ErrorCodes
 {
@@ -75,6 +76,18 @@ struct HighlightedRange
 VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryTracking<HighlightedRange> & highlights);
 
 
+/// What a range of the query text is, for `SyntaxSpanRecorder`.
+enum class SyntaxSpanKind : uint8_t
+{
+    None,       /// Not recorded: the tokens belong to the enclosing element. The elements inside are still recorded.
+    Atomic,     /// An element which is not split further, such as an identifier or a literal.
+    Nested,     /// An element which can consist of other elements.
+    Prefix,     /// An operator applied to the operand on the right, such as `NOT`.
+    Infix,      /// Whatever stands between two elements: an operator, a comma, `UNION ALL`, `INNER JOIN`.
+    Postfix,    /// An operator applied to the operand on the left, such as `IS NULL`, `[1]`, or an alias.
+};
+
+
 /** Collects variants, how parser could proceed further at rightmost position.
   * Also collects a mapping of parsed ranges for highlighting,
   * which is accumulated through the parsing.
@@ -94,6 +107,10 @@ struct Expected
     /// and for LIKE/SIMILAR_TO/REGEXP syntax highlighting.
     /// The caller must allocate and manage the map's lifetime.
     LiteralTokenMap * literal_token_map = nullptr;
+
+    /// Optional recorder of the text ranges of the parsed elements, see `parseSQLToSyntaxTree`.
+    /// The caller must allocate it and manage its lifetime.
+    SyntaxSpanRecorder * span_recorder = nullptr;
 
     /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse; copies share it.
     std::shared_ptr<FailedKeywordReadings> failed_keyword_readings;
@@ -145,6 +162,25 @@ struct Expected
     }
 
     void highlight(HighlightedRange range);
+
+    /// Record that the tokens `[begin, end)` are an element or an operator.
+    /// Operators with a higher `priority` bind tighter.
+    ALWAYS_INLINE void recordSpan(const TokenIterator & begin, const TokenIterator & end, SyntaxSpanKind kind, int priority = 0)
+    {
+        if (span_recorder) [[unlikely]]
+            recordSpanImpl(begin, end, kind, priority);
+    }
+
+    /// Forget everything recorded past this position: the parser returned to it.
+    ALWAYS_INLINE void rewindSpans(const TokenIterator & pos)
+    {
+        if (span_recorder) [[unlikely]]
+            rewindSpansImpl(pos);
+    }
+
+private:
+    void recordSpanImpl(TokenIterator begin, TokenIterator end, SyntaxSpanKind kind, int priority);
+    void rewindSpansImpl(TokenIterator pos);
 };
 
 
@@ -276,6 +312,12 @@ public:
     [[nodiscard]] virtual Highlight highlight() const
     {
         return Highlight::none;
+    }
+
+    /// How the text parsed by this parser is represented in the syntax tree, see `SyntaxSpanRecorder`.
+    [[nodiscard]] virtual SyntaxSpanKind syntaxSpanKind() const
+    {
+        return SyntaxSpanKind::Nested;
     }
 
     /// True for dialect parsers that read the raw query text themselves and use the SQL tokens

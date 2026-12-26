@@ -11,6 +11,8 @@ bool IParserBase::parse(Pos & pos, ASTPtr & node, Expected & expected)
     return wrapParseImpl(pos, IncreaseDepthTag{}, [&]
     {
         const char * begin = pos->begin;
+        const Pos begin_pos = pos;
+        expected.rewindSpans(begin_pos);
         bool res = parseImpl(pos, node, expected);
         if (res)
         {
@@ -27,9 +29,13 @@ bool IParserBase::parse(Pos & pos, ASTPtr & node, Expected & expected)
 
                 expected.highlight(range);
             }
+            expected.recordSpan(begin_pos, pos, syntaxSpanKind());
         }
         else
+        {
             node = nullptr;
+            expected.rewindSpans(begin_pos);
+        }
         return res;
     });
 }

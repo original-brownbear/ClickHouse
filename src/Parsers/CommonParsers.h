@@ -746,6 +746,7 @@ public:
     [[nodiscard]] constexpr const char * getName() const override { return s.data(); }
 
     [[nodiscard]] Highlight highlight() const override { return Highlight::keyword; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::None; }
 
 protected:
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
@@ -761,6 +762,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return "token"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::None; }
 
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
@@ -783,6 +785,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return "token sequence"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::None; }
 
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {

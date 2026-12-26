@@ -18,6 +18,8 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return "ParallelWithClause"; }
+    /// The first statement is parsed by the caller, so the whole chain is represented by the element of the caller.
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::None; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:

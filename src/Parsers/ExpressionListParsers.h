@@ -39,6 +39,7 @@ public:
     static bool parseUtil(Pos & pos, Expected & expected, const F & parse_element, IParser & separator_parser_, bool allow_empty_ = true, bool allow_trailing_separator_ = false)
     {
         Pos begin = pos;
+        const Pos list_begin = pos;
         if (!parse_element())
         {
             pos = begin;
@@ -51,15 +52,18 @@ public:
             if (!separator_parser_.ignore(pos, expected))
             {
                 pos = begin;
+                expected.recordSpan(list_begin, pos, SyntaxSpanKind::Nested);
                 return true;
             }
 
             Pos after_separator = pos;
+            expected.recordSpan(begin, after_separator, SyntaxSpanKind::Infix);
             if (!parse_element())
             {
                 // Since the separator is not followed by an element, we can assume
                 // that the separator is trailing.
                 pos = allow_trailing_separator_ ? after_separator : begin;
+                expected.recordSpan(list_begin, pos, SyntaxSpanKind::Nested);
                 return true;
             }
         }

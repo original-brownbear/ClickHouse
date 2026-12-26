@@ -27,6 +27,8 @@ bool ParserParallelWithQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & exp
 
     do
     {
+        expected.recordSpan(old_pos, pos, SyntaxSpanKind::Infix);
+
         ASTPtr subquery;
         if (!subquery_parser.parse(pos, subquery, expected))
         {

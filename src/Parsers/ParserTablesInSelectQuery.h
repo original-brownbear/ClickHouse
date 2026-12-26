@@ -36,6 +36,8 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return "table, table function, subquery or list of joined tables"; }
+    /// The join operator stands between the tables, so the element is not a separate node.
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::None; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
@@ -63,6 +65,7 @@ class ParserArrayJoin : public IParserBase
 {
 protected:
     [[nodiscard]] const char * getName() const override { return "array join"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::None; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

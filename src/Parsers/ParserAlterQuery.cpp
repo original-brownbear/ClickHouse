@@ -1214,15 +1214,19 @@ bool ParserAlterCommandList::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
 
     ParserAlterCommand p_command(with_round_bracket, alter_object);
 
-    do
+    while (true)
     {
         ASTPtr command;
         if (!p_command.parse(pos, command, expected))
             return false;
 
         command_list->children.push_back(command);
+
+        const Pos separator_begin = pos;
+        if (!s_comma.ignore(pos, expected))
+            break;
+        expected.recordSpan(separator_begin, pos, SyntaxSpanKind::Infix);
     }
-    while (s_comma.ignore(pos, expected));
 
     return true;
 }

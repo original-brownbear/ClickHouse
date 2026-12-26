@@ -59,6 +59,7 @@ void registerTableFunctionView(TableFunctionFactory & factory);
 void registerTableFunctionViewIfPermitted(TableFunctionFactory & factory);
 
 void registerTableFunctionObfuscate(TableFunctionFactory & factory);
+void registerTableFunctionParseSQL(TableFunctionFactory & factory);
 
 #if USE_MYSQL
 void registerTableFunctionMySQL(TableFunctionFactory & factory);

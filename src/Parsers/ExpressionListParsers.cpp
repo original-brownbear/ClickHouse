@@ -136,7 +136,22 @@ bool ParserUnionList::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         return false;
     };
 
-    if (!parseUtil(pos, parse_element, parse_separator))
+    auto parse_and_record_separator = [&]
+    {
+        const Pos separator_begin = pos;
+        if (!parse_separator())
+            return false;
+
+        /// `INTERSECT` binds tighter than `UNION` and `EXCEPT`.
+        const auto mode = union_modes.back();
+        const bool is_intersect = mode == SelectUnionMode::INTERSECT_DEFAULT
+            || mode == SelectUnionMode::INTERSECT_ALL
+            || mode == SelectUnionMode::INTERSECT_DISTINCT;
+        expected.recordSpan(separator_begin, pos, SyntaxSpanKind::Infix, is_intersect ? 1 : 0);
+        return true;
+    };
+
+    if (!parseUtil(pos, parse_element, parse_and_record_separator))
         return false;
 
     node = make_intrusive<ASTExpressionList>();
@@ -261,12 +276,15 @@ bool ParserLeftAssociativeBinaryOperatorList::parseImpl(Pos & pos, ASTPtr & node
         {
             /// try to find any of the valid operators
             const char ** it = nullptr;
+            const Pos operator_begin = pos;
             for (it = operators; *it; it += 2)
                 if (parseOperator(pos, *it, expected))
                     break;
 
             if (!*it)
                 break;
+
+            expected.recordSpan(operator_begin, pos, SyntaxSpanKind::Infix);
 
             ASTPtr elem;
 
@@ -896,6 +914,10 @@ public:
     std::optional<std::pair<IParser::Pos, Checkpoint>> saved_checkpoint;
     Checkpoint current_checkpoint = Checkpoint::None;
 
+    /// Where the text of this layer and of its current element begins, for `Expected::recordSpan`.
+    std::optional<TokenIterator> layer_begin;
+    std::optional<TokenIterator> element_begin;
+
 protected:
     virtual bool getResultImpl(ASTPtr & node)
     {
@@ -999,6 +1021,9 @@ struct ParserExpressionImpl
     static const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> unary_operators_table;
 
     static const Operator finish_between_operator;
+
+    /// The same as the priority of `[` in `operators_table`.
+    static constexpr int array_element_priority = 14;
 
     ParserFunctionName function_name_parser;
     ParserCompoundIdentifier identifier_parser{false, true};
@@ -3720,8 +3745,15 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
     {
         while (pos.isValid())
         {
+            const TokenIterator pos_before_layer = pos;
+            const bool had_element = !layers.back()->isCurrentElementEmpty();
+
             if (!layers.back()->parse(pos, expected, next))
                 break;
+
+            /// The layer has read a separator or a closing bracket and has completed the element before it.
+            if (had_element && layers.back()->isCurrentElementEmpty() && layers.back()->element_begin)
+                expected.recordSpan(*layers.back()->element_begin, pos_before_layer, SyntaxSpanKind::Nested);
 
             if (layers.back()->isFinished())
             {
@@ -3738,6 +3770,15 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
                 /// so they count towards the parse depth from push to pop.
                 if (typeid_cast<ArrayLayer *>(layers.back().get()) || typeid_cast<RoundBracketsLayer *>(layers.back().get()))
                     pos.decreaseDepth();
+                if (layers.back()->layer_begin)
+                {
+                    const bool is_array_element = typeid_cast<ArrayElementLayer *>(layers.back().get()) != nullptr;
+                    expected.recordSpan(
+                        *layers.back()->layer_begin,
+                        pos,
+                        is_array_element ? SyntaxSpanKind::Postfix : SyntaxSpanKind::Nested,
+                        array_element_priority);
+                }
                 const bool finished_keyword_layer
                     = dynamic_cast<IntervalLayer *>(layers.back().get()) || dynamic_cast<CaseLayer *>(layers.back().get());
                 layers.pop_back();
@@ -3748,10 +3789,18 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
                 continue;
             }
 
+            const TokenIterator pos_before_step = pos;
+            const size_t layers_before_step = layers.size();
+            if (layers.back()->isCurrentElementEmpty())
+                layers.back()->element_begin = pos_before_step;
+
             if (next == Action::OPERAND)
                 next = tryParseOperand(layers, pos, expected);
             else
                 next = tryParseOperator(layers, pos, expected);
+
+            if (layers.size() > layers_before_step)
+                layers.back()->layer_begin = pos_before_step;
 
             if (next == Action::NONE)
                 break;
@@ -3783,6 +3832,7 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
             addFailedKeywordReading(expected, layers.front()->is_table_function, saved_checkpoint.first->begin);
 
         pos = saved_checkpoint.first;
+        expected.rewindSpans(pos);
         layers.back()->current_checkpoint = saved_checkpoint.second;
     }
 }
@@ -4089,6 +4139,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
     }
 
     /// Try to find any unary operators
+    const TokenIterator unary_operator_begin = pos;
     auto cur_op = unary_operators_table.begin();
     for (; cur_op != unary_operators_table.end(); ++cur_op)
     {
@@ -4098,6 +4149,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
 
     if (cur_op != unary_operators_table.end())
     {
+        expected.recordSpan(unary_operator_begin, pos, SyntaxSpanKind::Prefix, cur_op->second.priority);
         layers.back()->pushOperator(cur_op->second);
         return Action::OPERAND;
     }
@@ -4272,6 +4324,7 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
                     auto function = makeASTFunction(top_op.function_name, arguments[0], arguments[1], escape_ast);
                     function->setIsOperator(true);
 
+                    expected.recordSpan(saved_pos, pos, SyntaxSpanKind::Postfix, like_priority);
                     layers.back()->pushOperand(std::move(function));
                     return Action::OPERATOR;
                 }
@@ -4312,6 +4365,7 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
             ASTPtr operand;
             if (layers.back()->popOperand(operand))
             {
+                expected.recordSpan(pos, at_local_pos, SyntaxSpanKind::Postfix, at_local_priority);
                 pos = at_local_pos;
                 auto tz_func = makeASTFunction("timeZone");
                 auto function = makeASTFunction("toTimeZone", std::move(operand), std::move(tz_func));
@@ -4342,6 +4396,8 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         if (!alias_parser.parse(pos, alias, expected) || !layers.back()->insertAlias(alias))
             return Action::NONE;
 
+        /// An alias is for the whole element, so it binds looser than any operator.
+        expected.recordSpan(saved_pos, pos, SyntaxSpanKind::Postfix, 0);
         layers.back()->parsed_alias = true;
         return Action::OPERATOR;
     }
@@ -4358,6 +4414,7 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
             return Action::NONE;
         }
 
+        expected.recordSpan(saved_pos, pos, SyntaxSpanKind::Infix, op.priority);
         layers.back()->pushOperator(op);
         return Action::OPERAND;
     }
@@ -4367,6 +4424,13 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     {
         --layers.back()->between_counter;
         op = finish_between_operator;
+    }
+
+    /// `[` is recorded together with the closing bracket, when its layer is finished.
+    if (op.type != OperatorType::ArrayElement)
+    {
+        const bool is_postfix = op.type == OperatorType::IsNull || op.type == OperatorType::IsTruthValue;
+        expected.recordSpan(saved_pos, pos, is_postfix ? SyntaxSpanKind::Postfix : SyntaxSpanKind::Infix, op.priority);
     }
 
     while (layers.back()->previousPriority() >= op.priority)

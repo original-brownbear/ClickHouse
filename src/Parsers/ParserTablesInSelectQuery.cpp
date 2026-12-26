@@ -178,6 +178,8 @@ bool ParserArrayJoin::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     if (!has_array_join)
         return false;
 
+    expected.recordSpan(saved_pos, pos, SyntaxSpanKind::Infix);
+
     /// An empty expression list is not a valid ARRAY JOIN clause: the analyzer rejects it, and the
     /// formatter would emit a dangling `ARRAY JOIN` keyword that cannot be parsed back, because inside
     /// a set operation it swallows the next branch's SELECT.
@@ -221,6 +223,7 @@ bool ParserTablesInSelectQueryElement::parseImpl(Pos & pos, ASTPtr & node, Expec
     else
     {
         auto table_join = make_intrusive<ASTTableJoin>();
+        const Pos join_begin = pos;
 
         if (pos->type == TokenType::Comma)
         {
@@ -297,6 +300,8 @@ bool ParserTablesInSelectQueryElement::parseImpl(Pos & pos, ASTPtr & node, Expec
             if (!ParserKeyword(Keyword::JOIN).ignore(pos, expected))
                 return false;
         }
+
+        expected.recordSpan(join_begin, pos, SyntaxSpanKind::Infix);
 
         /// `LATERAL` is only a keyword when it is followed by a subquery, the only supported lateral shape.
         /// Otherwise it is left to `ParserTableExpression`, so a table, view or table function named `lateral`

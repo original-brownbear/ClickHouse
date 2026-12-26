@@ -48,6 +48,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return "identifier"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     bool allow_query_parameter;
     Highlight highlight_type;
@@ -63,6 +64,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return "string literal table identifier"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return Highlight::identifier; }
 };
@@ -120,6 +122,7 @@ protected:
     };
 
     [[nodiscard]] const char * getName() const override { return "compound identifier"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     Options options;
 };
@@ -302,6 +305,7 @@ class ParserNull : public IParserBase
 protected:
     /// The keyword itself: `Expected` tells the variants apart by address.
     [[nodiscard]] const char * getName() const override;
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -315,6 +319,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return name; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -328,6 +333,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return name; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return Highlight::number; }
 };
@@ -338,6 +344,7 @@ class ParserUnsignedInteger : public IParserBase
 {
 protected:
     [[nodiscard]] const char * getName() const override { return "unsigned integer"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -355,6 +362,7 @@ public:
 
 protected:
     [[nodiscard]] const char * getName() const override { return "string literal"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return color; }
     Highlight color;
@@ -479,6 +487,7 @@ class ParserSubstitution : public IParserBase
 {
 protected:
     [[nodiscard]] const char * getName() const override { return "substitution"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return Highlight::substitution; }
 };
@@ -490,6 +499,7 @@ class ParserMySQLGlobalVariable : public IParserBase
 {
 protected:
     [[nodiscard]] const char * getName() const override { return "MySQL-style global variable"; }
+    [[nodiscard]] SyntaxSpanKind syntaxSpanKind() const override { return SyntaxSpanKind::Atomic; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

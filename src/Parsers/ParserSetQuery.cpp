@@ -410,10 +410,16 @@ bool ParserSetQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     NameToNameVector query_parameters;
     Strings default_settings;
 
+    const Pos list_begin = pos;
     while (true)
     {
-        if ((!changes.empty() || !query_parameters.empty() || !default_settings.empty()) && !s_comma.ignore(pos))
-            break;
+        if (!changes.empty() || !query_parameters.empty() || !default_settings.empty())
+        {
+            const Pos separator_begin = pos;
+            if (!s_comma.ignore(pos))
+                break;
+            expected.recordSpan(separator_begin, pos, SyntaxSpanKind::Infix);
+        }
 
         SettingChange setting;
         String name_of_default_setting;
@@ -429,6 +435,7 @@ bool ParserSetQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         else
             changes.push_back(std::move(setting));
     }
+    expected.recordSpan(list_begin, pos, SyntaxSpanKind::Nested);
 
     auto query = make_intrusive<ASTSetQuery>();
     node = query;
