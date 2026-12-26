@@ -1302,8 +1302,8 @@ ColumnPtr tryGetScalarConstantColumn(const QueryTreeNodePtr & node, const Contex
 
 void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
 {
-    auto function = FunctionFactory::instance().get(function_name, context);
-    function_node.resolveAsFunction(function->build(function_node.getArgumentColumns()));
+    function_node.resolveAsFunction(
+        FunctionFactory::instance().get(function_name, context)->build(function_node.getArgumentColumns()));
 }
 
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name)

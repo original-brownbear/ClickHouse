@@ -589,12 +589,9 @@ public:
                 getContext()))
             return;
 
-        const String dictget_function_name = dict_side == Side::LHS ? static_cast<FunctionNode *>(arguments[0].get())->getFunctionName()
-                                                                    : static_cast<FunctionNode *>(arguments[1].get())->getFunctionName();
-
         const bool can_replace_with_dictgetkeys = canReplaceWithDictGetKeys(
             attr_comparison_function_name,
-            dictget_function_name,
+            static_cast<FunctionNode *>(arguments[dict_side == Side::LHS ? 0 : 1].get())->getFunctionName(),
             dict_attr_col_type,
             dictget_function_info.return_type,
             const_arg_node->getResultType());
@@ -715,7 +712,7 @@ public:
         auto in_function_node = buildKeyInDictionarySubquery(
             *lookup,
             /* negate */ false,
-            [&](const QueryTreeNodePtr & attr_col_node)
+            [&](QueryTreeNodePtr && attr_col_node)
             {
                 if (dict_side == Side::LHS)
                     attr_comparison_function_node->getArguments().getNodes() = {attr_col_node, arguments[1]};
@@ -755,9 +752,7 @@ private:
         if (!dict)
             return std::nullopt;
 
-        const String dict_type_name = dict->getTypeName();
-
-        if (!isInMemoryLayout(dict_type_name))
+        if (!isInMemoryLayout(dict->getTypeName()))
             return std::nullopt;
 
 
@@ -915,7 +910,7 @@ private:
         auto in_function_node = buildKeyInDictionarySubquery(
             *lookup,
             /* negate */ *default_in_list != is_not_in,
-            [&](const QueryTreeNodePtr & attr_col_node) -> QueryTreeNodePtr
+            [&](QueryTreeNodePtr && attr_col_node) -> QueryTreeNodePtr
             {
                 const auto name = getInFunctionNameForPassCreatedNode(attr_in_function_name, attr_col_node->getResultType(), getContext());
                 if (!name)
@@ -968,7 +963,7 @@ private:
     /// Builds `key [NOT] IN (SELECT key_cols FROM dictionary(dict_name) WHERE <build_where(attr_col)>)`.
     /// Returns `nullptr` if the rewrite is not possible.
     QueryTreeNodePtr buildKeyInDictionarySubquery(
-        const DictionaryLookup & lookup, bool negate, const auto & build_where)
+        const DictionaryLookup & lookup, const bool negate, const auto & build_where)
     {
         const auto & key_expr_node = lookup.dictget_function_info.key_expr_node;
 
@@ -981,21 +976,17 @@ private:
 
         auto dict_table_function = std::make_shared<TableFunctionNode>("dictionary");
         dict_table_function->getArguments().getNodes().push_back(lookup.dictget_function_info.dict_name_node);
-
-        auto dict_table_storage = std::make_shared<StorageDictionary>(
+        dict_table_function->resolve({}, std::make_shared<StorageDictionary>(
             StorageID(ITableFunction::getDatabaseName(), "dictionary"),
             lookup.dict_name,
             ColumnsDescription{StorageDictionary::getNamesAndTypes(dict_structure, /*validate_id_type*/ false)},
             String{},
             StorageDictionary::Location::Custom,
-            getContext());
+            getContext()), getContext(), {});
 
-        dict_table_function->resolve({}, std::move(dict_table_storage), getContext(), {});
-
-        NameAndTypePair attr_col{lookup.attr_col_name, dict_structure.getAttribute(lookup.attr_col_name).type};
-        auto attr_col_node = std::make_shared<ColumnNode>(attr_col, dict_table_function);
-
-        auto where_node = build_where(attr_col_node);
+        auto where_node = build_where(std::make_shared<ColumnNode>(
+            NameAndTypePair{lookup.attr_col_name, dict_structure.getAttribute(lookup.attr_col_name).type},
+            dict_table_function));
         if (!where_node)
             return nullptr;
 
@@ -1013,8 +1004,7 @@ private:
 
         auto in_function_node = std::make_shared<FunctionNode>(*in_function_name);
         in_function_node->markAsOperator();
-        QueryTreeNodePtr querytree_subquery_node = subquery_node;
-        in_function_node->getArguments().getNodes() = {key_expr_node, querytree_subquery_node};
+        in_function_node->getArguments().getNodes() = {key_expr_node, subquery_node};
         resolveOrdinaryFunctionNodeByName(*in_function_node, *in_function_name, getContext());
 
         return in_function_node;
@@ -1025,7 +1015,7 @@ private:
     std::optional<bool> isDefaultValueInConstantSet(const Field & default_value, const DataTypePtr & lhs_type, const ConstantNode & constants_node)
     {
         const Field constants = constants_node.getValue();
-        auto is_null = [](const Field & element) { return element.isNull(); };
+        constexpr auto is_null = [](const Field & element) -> bool { return element.isNull(); };
         if (constants.isNull()
             || (constants.getType() == Field::Types::Tuple && std::ranges::any_of(constants.safeGet<Tuple>(), is_null))
             || (constants.getType() == Field::Types::Array && std::ranges::any_of(constants.safeGet<Array>(), is_null)))
@@ -1051,12 +1041,15 @@ private:
         set->insertFromColumns({elements.column});
         set->finishInsert();
 
-        auto default_column = elements.type->createColumnConst(1, convertFieldToType(default_value, *elements.type))->convertToFullColumnIfConst();
-        auto result = set->execute({ColumnWithTypeAndName(default_column, elements.type, elements.name)}, /* negative */ false);
-        return result->getBool(0);
+        return set->execute({
+                                ColumnWithTypeAndName(
+                                    elements.type->createColumnConst(
+                                        1, convertFieldToType(default_value, *elements.type))->
+                                    convertToFullColumnIfConst(), elements.type, elements.name)
+                            }, /* negative */ false)->getBool(0);
     }
 
-    QueryTreeNodePtr preserveResultType(QueryTreeNodePtr replacement_node, const DataTypePtr & original_result_type)
+    [[nodiscard]] QueryTreeNodePtr preserveResultType(QueryTreeNodePtr replacement_node, const DataTypePtr & original_result_type) const
     {
         if (original_result_type && !replacement_node->getResultType()->equals(*original_result_type))
             return createCastFunction(std::move(replacement_node), original_result_type, getContext());
