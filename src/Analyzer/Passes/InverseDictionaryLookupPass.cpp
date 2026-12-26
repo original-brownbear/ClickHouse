@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cmath>
-#include <functional>
 #include <optional>
 
 #include <Analyzer/AggregationUtils.h>
@@ -969,7 +968,7 @@ private:
     /// Builds `key [NOT] IN (SELECT key_cols FROM dictionary(dict_name) WHERE <build_where(attr_col)>)`.
     /// Returns `nullptr` if the rewrite is not possible.
     QueryTreeNodePtr buildKeyInDictionarySubquery(
-        const DictionaryLookup & lookup, bool negate, const std::function<QueryTreeNodePtr(const QueryTreeNodePtr &)> & build_where)
+        const DictionaryLookup & lookup, bool negate, const auto & build_where)
     {
         const auto & key_expr_node = lookup.dictget_function_info.key_expr_node;
 
