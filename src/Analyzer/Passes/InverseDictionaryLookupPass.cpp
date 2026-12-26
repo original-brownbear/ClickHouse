@@ -962,7 +962,7 @@ private:
 
     /// Builds `key [NOT] IN (SELECT key_cols FROM dictionary(dict_name) WHERE <build_where(attr_col)>)`.
     /// Returns `nullptr` if the rewrite is not possible.
-    QueryTreeNodePtr buildKeyInDictionarySubquery(
+    constexpr QueryTreeNodePtr buildKeyInDictionarySubquery(
         const DictionaryLookup & lookup, const bool negate, const auto & build_where)
     {
         const auto & key_expr_node = lookup.dictget_function_info.key_expr_node;
