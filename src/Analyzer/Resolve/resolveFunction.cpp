@@ -2247,144 +2247,13 @@ void substituteIdentifier(
         substituteIdentifier(child, name, replacement, count_lambda_copy);
 }
 
-/** Fuse a `__compose(f, g)` node (produced by the `f | g` operator) into a single unresolved
-  * lambda `(args...) -> g(f(args...))` by substituting the body of `f` for the argument of `g`.
-  *
-  * Operands are normalized to lambdas first: explicit lambdas are taken as is, expressions
-  * with placeholders are lifted with `liftPlaceholdersToLambda`, nested compositions are fused
-  * recursively, and identifiers are resolved through `resolve_identifier_operand` (lambda
-  * aliases and registered function names).
-  *
-  * The lambda arguments of `f` are renamed to names that occur in neither operand, so a column
-  * referenced from the body of `g` can never be captured by an argument of `f` accidentally.
-  *
-  * `count_lambda_copy` is called before every copy of a body and the `tupleElement` chain built over it, before each renaming
-  * walk and before the walk of the body of `g`.
-  */
-QueryTreeNodePtr fuseCompositionToLambda(
-    const FunctionNode & compose_node,
-    const auto & resolve_identifier_operand,
-    IsHigherOrderFunction auto & is_higher_order_function,
-    const auto & count_lambda_copy)
+[[noreturn]] NO_INLINE void throwInvalidOperand(const QueryTreeNodePtr & operand)
 {
-    if (!compose_node.getParameters().getNodes().empty() || compose_node.hasWindow()
-        || compose_node.getNullsAction() != NullsAction::EMPTY)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The function composition operator `|` cannot have parameters, a window, or a NULLS action: {}",
-            compose_node.formatASTForErrorMessage());
-
-    const auto & operands = compose_node.getArguments().getNodes();
-    if (operands.size() != 2)
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-            "The function composition operator `|` takes exactly 2 operands, got {}: {}",
-            operands.size(), compose_node.formatASTForErrorMessage());
-
-    auto normalizeOperandToLambda = [&](
-        const QueryTreeNodePtr &operand,
-        bool is_left_operand)
-    {
-        constexpr auto throwInvalidOperand = [][[noreturn]](const QueryTreeNodePtr &o)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Each operand of the function composition operator `|` must be a function: a lambda, "
-                "the name of a function, or an expression with argument placeholders `_`, `_1`, `_2`, ... "
-                "Got {}. If you meant bitwise OR, use the function bitOr",
-                o->formatASTForErrorMessage());
-        };
-        switch (operand->getNodeType())
-        {
-            case QueryTreeNodeType::LAMBDA:
-                return operand->clone();
-            case QueryTreeNodeType::FUNCTION: {
-                const auto &function_operand = operand->as<FunctionNode &>();
-                if (isFunctionComposition(*operand))
-                    return fuseCompositionToLambda(function_operand, resolve_identifier_operand,
-                                                   is_higher_order_function, count_lambda_copy);
-
-                if (collectFreePlaceholderNames(operand, is_higher_order_function).empty())
-                    throwInvalidOperand(operand);
-
-                return liftPlaceholdersToLambda(operand, is_higher_order_function);
-            }
-            case QueryTreeNodeType::IDENTIFIER: {
-                /// The right operand is applied to exactly one value, so a variadic function name
-                /// (e.g. toString) can be composed on the right; on the left the arity must be
-                /// inferable from the function itself.
-                std::optional<size_t> required_arity;
-                if (!is_left_operand)
-                    required_arity = 1;
-
-                /// A name bound in the query keeps priority over the placeholder syntax, so the
-                /// scoped resolution comes first: in
-                /// `WITH (x -> x + 10) AS _1 SELECT arrayMap(_1 | toString, [1])`
-                /// the operand is the bound lambda, not the identity function.
-                if (auto lambda = resolve_identifier_operand(operand->as<IdentifierNode &>(), required_arity))
-                    return lambda;
-
-                /// A bare placeholder is the identity function: `_1 | plus(_, 1)` is the same as
-                /// `(x -> x) | plus(_, 1)`.
-                if (tryGetPlaceholder(*operand))
-                    return liftPlaceholdersToLambda(operand, is_higher_order_function);
-
-                throwInvalidOperand(operand);
-            }
-            default:
-                throwInvalidOperand(operand);
-        }
-    };
-    auto left = normalizeOperandToLambda(operands[0], true);
-    auto right = normalizeOperandToLambda(operands[1], false);
-
-    auto & left_lambda = left->template as<LambdaNode &>();
-    auto & right_lambda = right->template as<LambdaNode &>();
-
-    const auto & right_argument_names = right_lambda.getArguments().getNames();
-    if (right_argument_names.size() != 1)
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-            "The right operand of the function composition operator `|` must be a function of one argument, "
-            "got {} arguments: {}",
-            right_argument_names.size(), operands[1]->formatASTForErrorMessage());
-
-    /// Rename the arguments of the left lambda to fresh names. Without the renaming a column
-    /// referenced from the body of the right lambda could be captured by an argument of the
-    /// left lambda with the same name, silently changing its meaning.
-    ///
-    /// The names have to be fresh for both operands: a name that already occurs in either body
-    /// would introduce the very capture the renaming avoids — an outer column named
-    /// `__composed_arg_1` and referenced from the right operand would bind to the argument of
-    /// the fused lambda instead. So the preferred name is disambiguated with a counter until it
-    /// occurs in neither operand.
-    NameSet used_names;
-    collectUsedNames(left, used_names);
-    collectUsedNames(right, used_names);
-
-    const auto left_argument_names = left_lambda.getArguments().getNames();
-    Names fused_argument_names;
-    fused_argument_names.reserve(left_argument_names.size());
-
-    auto left_body = left_lambda.getExpression();
-    for (size_t i = 0; i < left_argument_names.size(); ++i)
-    {
-        String fresh_name = composedArgumentName(i + 1);
-        for (size_t attempt = 1; used_names.contains(fresh_name); ++attempt)
-            fresh_name = composedArgumentName(i + 1) + "_" + std::to_string(attempt);
-        used_names.insert(fresh_name);
-
-        fused_argument_names.push_back(fresh_name);
-        auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
-        count_lambda_copy(left_body, 0);
-        substituteIdentifier(left_body, left_argument_names[i], fresh_argument, count_lambda_copy);
-    }
-
-    /// The composition itself: the body of the left lambda becomes the argument of the right one.
-    auto fused_body = right_lambda.getExpression();
-    count_lambda_copy(fused_body, 0);
-    substituteIdentifier(fused_body, right_argument_names[0], left_body, count_lambda_copy);
-
-    auto fused_arguments = std::make_shared<LambdaArgumentsNode>(std::move(fused_argument_names));
-    auto fused = std::make_shared<LambdaNode>(std::move(fused_arguments), std::move(fused_body), false /*is_operator*/);
-    fused->setAlias(compose_node.getAlias());
-    return fused;
+    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+        "Each operand of the function composition operator `|` must be a function: a lambda, "
+        "the name of a function, or an expression with argument placeholders `_`, `_1`, `_2`, ... "
+        "Got {}. If you meant bitwise OR, use the function bitOr",
+        operand->formatASTForErrorMessage());
 }
 }
 
@@ -3251,14 +3120,141 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return std::make_shared<LambdaNode>(std::move(lambda_arguments_node), std::move(function_call), false /*is_operator*/);
         };
 
+        /** Fuse a `__compose(f, g)` node (produced by the `f | g` operator) into a single unresolved
+          * lambda `(args...) -> g(f(args...))` by substituting the body of `f` for the argument of `g`.
+          *
+          * Operands are normalized to lambdas first: explicit lambdas are taken as is, expressions
+          * with placeholders are lifted with `liftPlaceholdersToLambda`, nested compositions are fused
+          * recursively, and identifiers are resolved through `resolve_identifier_operand` (lambda
+          * aliases and registered function names).
+          *
+          * The lambda arguments of `f` are renamed to names that occur in neither operand, so a column
+          * referenced from the body of `g` can never be captured by an argument of `f` accidentally.
+          *
+          * `count_lambda_copy` is called before every copy of a body and the `tupleElement` chain built over it, before each renaming
+          * walk and before the walk of the body of `g`.
+          */
+        auto fuseCompositionToLambda = [&](
+            this const auto & self,
+            const FunctionNode &compose_node) -> QueryTreeNodePtr {
+            if (!compose_node.getParameters().getNodes().empty() || compose_node.hasWindow()
+                || compose_node.getNullsAction() != NullsAction::EMPTY)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "The function composition operator `|` cannot have parameters, a window, or a NULLS action: {}",
+                                compose_node.formatASTForErrorMessage());
+
+            const auto &operands = compose_node.getArguments().getNodes();
+            if (operands.size() != 2)
+                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                                "The function composition operator `|` takes exactly 2 operands, got {}: {}",
+                                operands.size(), compose_node.formatASTForErrorMessage());
+
+            auto normalizeOperandToLambda = [&](
+                const QueryTreeNodePtr &operand,
+                const bool is_left_operand)
+            {
+                switch (operand->getNodeType())
+                {
+                    case QueryTreeNodeType::LAMBDA:
+                        return operand->clone();
+                    case QueryTreeNodeType::FUNCTION: {
+                        const auto &function_operand = operand->as<FunctionNode &>();
+                        if (isFunctionComposition(*operand))
+                            return self(function_operand);
+
+                        if (collectFreePlaceholderNames(operand, is_higher_order_function).empty())
+                            throwInvalidOperand(operand);
+
+                        return liftPlaceholdersToLambda(operand, is_higher_order_function);
+                    }
+                    case QueryTreeNodeType::IDENTIFIER: {
+                        /// The right operand is applied to exactly one value, so a variadic function name
+                        /// (e.g. toString) can be composed on the right; on the left the arity must be
+                        /// inferable from the function itself.
+                        std::optional<size_t> required_arity;
+                        if (!is_left_operand)
+                            required_arity = 1;
+
+                        /// A name bound in the query keeps priority over the placeholder syntax, so the
+                        /// scoped resolution comes first: in
+                        /// `WITH (x -> x + 10) AS _1 SELECT arrayMap(_1 | toString, [1])`
+                        /// the operand is the bound lambda, not the identity function.
+                        if (auto lambda = resolve_identifier_operand(operand->as<IdentifierNode &>(), required_arity))
+                            return lambda;
+
+                        /// A bare placeholder is the identity function: `_1 | plus(_, 1)` is the same as
+                        /// `(x -> x) | plus(_, 1)`.
+                        if (tryGetPlaceholder(*operand))
+                            return liftPlaceholdersToLambda(operand, is_higher_order_function);
+
+                        throwInvalidOperand(operand);
+                    }
+                    default:
+                        throwInvalidOperand(operand);
+                }
+            };
+            auto left = normalizeOperandToLambda(operands[0], true);
+            auto right = normalizeOperandToLambda(operands[1], false);
+
+            auto &left_lambda = left->template as<LambdaNode &>();
+            auto &right_lambda = right->template as<LambdaNode &>();
+
+            const auto &right_argument_names = right_lambda.getArguments().getNames();
+            if (right_argument_names.size() != 1)
+                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                                "The right operand of the function composition operator `|` must be a function of one argument, "
+                                "got {} arguments: {}",
+                                right_argument_names.size(), operands[1]->formatASTForErrorMessage());
+
+            /// Rename the arguments of the left lambda to fresh names. Without the renaming a column
+            /// referenced from the body of the right lambda could be captured by an argument of the
+            /// left lambda with the same name, silently changing its meaning.
+            ///
+            /// The names have to be fresh for both operands: a name that already occurs in either body
+            /// would introduce the very capture the renaming avoids — an outer column named
+            /// `__composed_arg_1` and referenced from the right operand would bind to the argument of
+            /// the fused lambda instead. So the preferred name is disambiguated with a counter until it
+            /// occurs in neither operand.
+            NameSet used_names;
+            collectUsedNames(left, used_names);
+            collectUsedNames(right, used_names);
+
+            const auto left_argument_names = left_lambda.getArguments().getNames();
+            Names fused_argument_names;
+            fused_argument_names.reserve(left_argument_names.size());
+
+            auto left_body = left_lambda.getExpression();
+            for (size_t i = 0; i < left_argument_names.size(); ++i)
+            {
+                String fresh_name = composedArgumentName(i + 1);
+                for (size_t attempt = 1; used_names.contains(fresh_name); ++attempt)
+                    fresh_name = composedArgumentName(i + 1) + "_" + std::to_string(attempt);
+                used_names.insert(fresh_name);
+
+                fused_argument_names.push_back(fresh_name);
+                auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
+                count_lambda_copy(left_body, 0);
+                substituteIdentifier(left_body, left_argument_names[i], fresh_argument, count_lambda_copy);
+            }
+
+            /// The composition itself: the body of the left lambda becomes the argument of the right one.
+            auto fused_body = right_lambda.getExpression();
+            count_lambda_copy(fused_body, 0);
+            substituteIdentifier(fused_body, right_argument_names[0], left_body, count_lambda_copy);
+
+            auto fused = std::make_shared<LambdaNode>(
+                std::make_shared<LambdaArgumentsNode>(std::move(fused_argument_names)), std::move(fused_body),
+                false /*is_operator*/);
+            fused->setAlias(compose_node.getAlias());
+            return fused;
+        };
         /// A composition in any argument position is fused into a single lambda. The composition
         /// has no other possible meaning, so this needs no gating; where a lambda is not allowed
         /// the standard diagnostics apply.
         for (auto & argument_node : argument_nodes)
         {
             if (isFunctionComposition(*argument_node))
-                argument_node = fuseCompositionToLambda(
-                    argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
+                argument_node = fuseCompositionToLambda(argument_node->as<FunctionNode &>());
         }
 
         /// Free placeholders in the lambda position of a higher-order function lift the
