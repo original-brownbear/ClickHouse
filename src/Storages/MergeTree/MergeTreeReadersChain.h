@@ -70,14 +70,14 @@ private:
         size_t num_read_rows) const;
 
     /// Evaluates default expressions for columns that are absent in part.
-    void evaluateMissingDefaults(
-        MergeTreeRangeReader & range_reader,
+    static void evaluateMissingDefaults(
+        const MergeTreeRangeReader & range_reader,
         const ReadResult & result,
         const Block & previous_header,
-        Columns & columns) const;
+        Columns & columns);
 
     void executePrewhereActions(
-        MergeTreeRangeReader & reader,
+        const MergeTreeRangeReader & reader,
         ReadResult & result,
         const Block & previous_header,
         bool is_last_reader,
@@ -87,11 +87,11 @@ private:
 
     /// Materializes the sort-key result columns of MergeOnKey patches.
     /// Returns the main block used for key comparisons.
-    Block executeSortingKeyExpressions(const Block & result_header, ReadResult & read_result);
+    Block executeSortingKeyExpressions(const Block & result_header, ReadResult & read_result) const;
 
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
-    void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
+    void applyPatchesAfterReader(ReadResult & result, size_t reader_index) const;
     [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns) const;
 
     void applyPatches(

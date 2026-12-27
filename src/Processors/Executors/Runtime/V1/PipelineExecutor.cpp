@@ -20,7 +20,6 @@
 #include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
 #include <QueryPipeline/printPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
-#include <Processors/ISource.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessorsProfileLog.h>

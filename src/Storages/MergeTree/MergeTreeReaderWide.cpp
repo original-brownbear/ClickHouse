@@ -18,7 +18,6 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#include <Core/UUID.h>
 #include <IO/SharedThreadPools.h>
 #include <Compression/CachedCompressedReadBuffer.h>
 
@@ -429,7 +428,7 @@ bool MergeTreeReaderWide::isColumnSkipped(size_t pos) const
 
 void MergeTreeReaderWide::lookupColumnsCache(
     size_t first_mark, size_t end_mark, size_t num_columns,
-    std::vector<std::vector<ColumnsCache::MappedPtr>> & entries, std::vector<UInt32> & cached_columns)
+    std::vector<std::vector<ColumnsCache::MappedPtr>> & entries, std::vector<UInt32> & cached_columns) const
 {
     const size_t num_granules = end_mark - first_mark;
     const size_t first_stripe = stripes.stripeOf(first_mark);
@@ -709,7 +708,7 @@ bool MergeTreeReaderWide::canReadWholeColumnsCacheStripe(size_t mark)
     return willWriteColumnsCacheStripe(stripe);
 }
 
-bool MergeTreeReaderWide::isColumnsCacheStripeServed(size_t stripe)
+bool MergeTreeReaderWide::isColumnsCacheStripeServed(size_t stripe) const
 {
     if (!columns_cache_reads_possible)
         return false;
@@ -1007,7 +1006,7 @@ size_t MergeTreeReaderWide::readRowsWithColumnsCache(size_t max_rows_to_read, Mu
     return read_rows;
 }
 
-void MergeTreeReaderWide::serveRowsFromColumnsCache(size_t first_mark, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns)
+void MergeTreeReaderWide::serveRowsFromColumnsCache(size_t first_mark, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const
 {
     const size_t num_columns = res_columns.size();
     for (size_t pos = 0; pos < num_columns; ++pos)
@@ -1636,7 +1635,7 @@ ReadBuffer * MergeTreeReaderWide::getStream(
     const NameAndTypePair & name_and_type,
     size_t from_mark,
     bool seek_to_mark,
-    ISerialization::SubstreamsCache & cache,
+    const ISerialization::SubstreamsCache & cache,
     const ResolvedSubstream & resolved)
 {
     /// If substream have already been read.
@@ -1695,9 +1694,9 @@ void MergeTreeReaderWide::deserializePrefix(
     const NameAndTypePair & name_and_type,
     size_t from_mark,
     DeserializeBinaryBulkStateMap & deserialize_state_map,
-    ISerialization::SubstreamsCache & cache,
+    const ISerialization::SubstreamsCache & cache,
     ISerialization::SubstreamsDeserializeStatesCache & deserialize_states_cache,
-    ISerialization::StreamCallback prefixes_prefetch_callback)
+    const ISerialization::StreamCallback &prefixes_prefetch_callback)
 {
     const auto & name = name_and_type.name;
     if (!deserialize_state_map.contains(name))
@@ -1796,7 +1795,7 @@ void MergeTreeReaderWide::deserializePrefix(
     }
 }
 
-void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns, size_t from_mark, StreamCallbackGetter prefixes_prefetch_callback_getter)
+void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns, size_t from_mark, const StreamCallbackGetter &prefixes_prefetch_callback_getter)
 {
     /// Check if we already deserialized prefixes.
     if (!deserialize_binary_bulk_state_map.empty())
@@ -1921,7 +1920,7 @@ void MergeTreeReaderWide::prefetchForColumn(
     const SerializationPtr & serialization,
     size_t from_mark,
     bool continue_reading,
-    ISerialization::SubstreamsCache & cache)
+    const ISerialization::SubstreamsCache & cache)
 {
     const bool prefix_deserialized = deserialize_binary_bulk_state_map.contains(name_and_type.name);
     const auto * resolved_substreams = findResolvedSubstreams(name_and_type.name);

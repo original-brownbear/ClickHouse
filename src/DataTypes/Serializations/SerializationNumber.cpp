@@ -98,6 +98,96 @@ bool tryDeserializeNumberCSV(T & x, ReadBuffer & istr, const FormatSettings & se
     return true;
 }
 
+template <typename T, typename ReturnType>
+ReturnType deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings)
+{
+    static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
+    bool has_quote = false;
+    if (!istr.eof() && *istr.position() == '"')        /// We understand the number both in quotes and without.
+    {
+        has_quote = true;
+        ++istr.position();
+    }
+
+    T x{};
+
+    /// null
+    if (!has_quote && !istr.eof() && *istr.position() == 'n')
+    {
+        ++istr.position();
+        if constexpr (throw_exception)
+            assertString("ull", istr);
+        else if (!checkString("ull", istr))
+            return ReturnType(false);
+
+        /// With `input_format_null_as_default = 0`, null must not be silently replaced by a number.
+        if (!settings.null_as_default)
+        {
+            if constexpr (throw_exception)
+                throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN,
+                    "Cannot insert NULL value into a column of type '{}'. You can enable 'input_format_null_as_default' "
+                    "to insert the default value instead", TypeName<T>);
+            else
+                return ReturnType(false);
+        }
+
+        x = NaNOrZero<T>();
+    }
+    else
+    {
+        static constexpr bool is_uint8 = std::is_same_v<T, UInt8>;
+        static constexpr bool is_int8 = std::is_same_v<T, Int8>;
+
+        if (settings.json.read_bools_as_numbers || is_uint8 || is_int8)
+        {
+            // extra conditions to parse true/false strings into 1/0
+            if (istr.eof())
+            {
+                if constexpr (throw_exception)
+                    throwReadAfterEOF();
+                else
+                    return false;
+            }
+
+            if (*istr.position() == 't' || *istr.position() == 'f')
+            {
+                bool tmp = false;
+                if constexpr (throw_exception)
+                    readBoolTextWord(tmp, istr);
+                else if (!readBoolTextWord<bool>(tmp, istr))
+                    return ReturnType(false);
+
+                x = tmp;
+            }
+            else
+            {
+                if constexpr (throw_exception)
+                    deserializeNumberText(x, istr, settings);
+                else if (!tryDeserializeNumberText(x, istr, settings))
+                    return ReturnType(false);
+            }
+        }
+        else
+        {
+            if constexpr (throw_exception)
+                deserializeNumberText(x, istr, settings);
+            else if (!tryDeserializeNumberText(x, istr, settings))
+                return ReturnType(false);
+        }
+
+        if (has_quote)
+        {
+            if constexpr (throw_exception)
+                assertChar('"', istr);
+            else if (!checkChar('"', istr))
+                return ReturnType(false);
+        }
+    }
+
+    assert_cast<ColumnVector<T> &>(column).getData().push_back(x);
+    return ReturnType(true);
+}
+
 }
 
 template <typename T>
@@ -207,96 +297,6 @@ void SerializationNumber<T>::serializeTextJSON(const IColumn & column, size_t ro
     writeJSONNumber(x, ostr, settings);
 }
 
-template <typename T, typename ReturnType>
-ReturnType deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings)
-{
-    static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
-    bool has_quote = false;
-    if (!istr.eof() && *istr.position() == '"')        /// We understand the number both in quotes and without.
-    {
-        has_quote = true;
-        ++istr.position();
-    }
-
-    T x{};
-
-    /// null
-    if (!has_quote && !istr.eof() && *istr.position() == 'n')
-    {
-        ++istr.position();
-        if constexpr (throw_exception)
-            assertString("ull", istr);
-        else if (!checkString("ull", istr))
-            return ReturnType(false);
-
-        /// With `input_format_null_as_default = 0`, null must not be silently replaced by a number.
-        if (!settings.null_as_default)
-        {
-            if constexpr (throw_exception)
-                throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN,
-                    "Cannot insert NULL value into a column of type '{}'. You can enable 'input_format_null_as_default' "
-                    "to insert the default value instead", TypeName<T>);
-            else
-                return ReturnType(false);
-        }
-
-        x = NaNOrZero<T>();
-    }
-    else
-    {
-        static constexpr bool is_uint8 = std::is_same_v<T, UInt8>;
-        static constexpr bool is_int8 = std::is_same_v<T, Int8>;
-
-        if (settings.json.read_bools_as_numbers || is_uint8 || is_int8)
-        {
-            // extra conditions to parse true/false strings into 1/0
-            if (istr.eof())
-            {
-                if constexpr (throw_exception)
-                    throwReadAfterEOF();
-                else
-                    return false;
-            }
-
-            if (*istr.position() == 't' || *istr.position() == 'f')
-            {
-                bool tmp = false;
-                if constexpr (throw_exception)
-                    readBoolTextWord(tmp, istr);
-                else if (!readBoolTextWord<bool>(tmp, istr))
-                    return ReturnType(false);
-
-                x = tmp;
-            }
-            else
-            {
-                if constexpr (throw_exception)
-                    deserializeNumberText(x, istr, settings);
-                else if (!tryDeserializeNumberText(x, istr, settings))
-                    return ReturnType(false);
-            }
-        }
-        else
-        {
-            if constexpr (throw_exception)
-                deserializeNumberText(x, istr, settings);
-            else if (!tryDeserializeNumberText(x, istr, settings))
-                return ReturnType(false);
-        }
-
-        if (has_quote)
-        {
-            if constexpr (throw_exception)
-                assertChar('"', istr);
-            else if (!checkChar('"', istr))
-                return ReturnType(false);
-        }
-    }
-
-    assert_cast<ColumnVector<T> &>(column).getData().push_back(x);
-    return ReturnType(true);
-}
-
 template <typename T>
 void SerializationNumber<T>::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
@@ -339,7 +339,7 @@ template <typename T>
 void SerializationNumber<T>::serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings &) const
 {
     /// ColumnVector<T>::ValueType is a narrower type. For example, UInt8, when the Field type is UInt64
-    typename ColumnVector<T>::ValueType x = static_cast<typename ColumnVector<T>::ValueType>(field.safeGet<FieldType>());
+    typename ColumnVector<T>::ValueType x = static_cast<ColumnVector<T>::ValueType>(field.safeGet<FieldType>());
     writeBinaryLittleEndian(x, ostr);
 }
 

@@ -563,8 +563,10 @@ public:
 
 private:
     void fillVirtualColumns(Columns & columns, ReadResult & result);
-    ColumnPtr createPartOffsetColumn(ReadResult & result);
-    ColumnPtr createPartGranuleOffsetColumn(ReadResult & result);
+
+    static ColumnPtr createPartOffsetColumn(ReadResult & result);
+
+    static ColumnPtr createPartGranuleOffsetColumn(ReadResult & result);
 
     void updatePerformanceCounters(size_t num_rows_read);
 

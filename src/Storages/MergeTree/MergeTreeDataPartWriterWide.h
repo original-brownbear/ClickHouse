@@ -75,7 +75,7 @@ private:
     /// `offset_substreams` are the offsets streams already written in this block, skipped here.
     StreamsWithMarks getCurrentMarksForColumn(
         const NameAndTypePair & name_and_type,
-        const WrittenOffsetSubstreams & offset_substreams);
+        const WrittenOffsetSubstreams & offset_substreams) const;
 
     /// Write mark to disk using stream and rows count
     void flushMarkToFile(const StreamAndMark & stream_with_mark, size_t rows_in_mark);
@@ -168,7 +168,7 @@ private:
         const WrittenOffsetSubstreams & offset_substreams) const;
 
     /// Write single granule of one column: `serialization` is its serialization, `resolved_streams` its streams.
-    void writeSingleGranule(
+    static void writeSingleGranule(
         const ISerialization & serialization,
         const ResolvedStreams & resolved_streams,
         const IColumn & column,
@@ -177,7 +177,7 @@ private:
         ISerialization::SerializeBinaryBulkSettings & serialize_settings,
         const Granule & granule);
 
-    StreamsWithMarks getCurrentMarksForColumn(
+    static StreamsWithMarks getCurrentMarksForColumn(
         const ResolvedStreams & resolved_streams,
         const WrittenOffsetSubstreams & offset_substreams);
 

@@ -627,8 +627,7 @@ void MergeTreeDataPartWriterWide::flushMarkToFile(const StreamAndMark & stream_w
 }
 
 StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(const NameAndTypePair & name_and_type,
-    const WrittenOffsetSubstreams & offset_substreams)
-{
+    const WrittenOffsetSubstreams & offset_substreams) const {
     return getCurrentMarksForColumn(getResolvedStreams(name_and_type.name), offset_substreams);
 }
 

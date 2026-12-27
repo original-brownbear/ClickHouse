@@ -3,7 +3,6 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <IO/Operators.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBufferFromString.h>
@@ -11,7 +10,6 @@
 #include <Interpreters/castColumn.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
-#include <Storages/MergeTree/MergeTreeReaderIndex.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <base/range.h>
 #include <base/scope_guard.h>
@@ -1748,7 +1746,7 @@ static constexpr auto combine_filters_expand_table = []
     return table;
 }();
 
-inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
+static void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
 {
     while (first_end - first_begin >= 64)
     {
@@ -2019,7 +2017,7 @@ std::string PrewhereExprInfo::dump() const
 {
     WriteBufferFromOwnString s;
 
-    const char indent[] = "\n      ";
+    constexpr char indent[] = "\n      ";
     for (size_t i = 0; i < steps.size(); ++i)
     {
         s << "STEP " << i << ":\n"

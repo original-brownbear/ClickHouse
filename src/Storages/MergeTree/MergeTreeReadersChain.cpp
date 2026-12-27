@@ -774,11 +774,10 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 }
 
 void MergeTreeReadersChain::evaluateMissingDefaults(
-    MergeTreeRangeReader & range_reader,
+    const MergeTreeRangeReader & range_reader,
     const ReadResult & result,
     const Block & previous_header,
-    Columns & columns) const
-{
+    Columns & columns) {
     chassert(range_reader.getReader()->mayEvaluateMissingDefaults());
 
     Block additional_columns;
@@ -792,7 +791,7 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
-    MergeTreeRangeReader & reader, ReadResult & result, const Block & previous_header, bool is_last_reader, bool keep_additional_columns)
+    const MergeTreeRangeReader & reader, ReadResult & result, const Block & previous_header, bool is_last_reader, bool keep_additional_columns)
 {
     reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns, prewhere_evaluation_failed);
     result.checkInternalConsistency();
@@ -853,7 +852,7 @@ void MergeTreeReadersChain::addPatchVirtuals(Block & to, const Block & from) con
     }
 }
 
-Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_header, ReadResult & read_result)
+Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_header, ReadResult & read_result) const
 {
     /// Sort-key columns of MergeOnKey patches are required for key comparisons but may be missing on disk.
     bool should_evaluate_missing_defaults = false;
@@ -875,8 +874,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         auto is_missing_key_column = [&](size_t pos)
         {
-            const auto & column_name = result_header.getByPosition(pos).name;
-            return !read_result.columns[pos] && required_key_columns.contains(column_name);
+            return !read_result.columns[pos] && required_key_columns.contains(result_header.getByPosition(pos).name);
         };
 
         size_t num_columns = result_header.columns();
@@ -1046,12 +1044,12 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
     return res;
 }
 
-void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t reader_index)
+void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t reader_index) const
 {
     if (patch_readers.empty() || result.num_rows == 0 || result.columns.empty())
         return;
 
-    auto & current_reader = range_readers.at(reader_index);
+    const auto & current_reader = range_readers.at(reader_index);
 
     std::optional<UInt64> min_version = getMaxPatchVersionForStep(current_reader);
     std::optional<UInt64> max_version;

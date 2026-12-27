@@ -211,7 +211,7 @@ private:
         const NameAndTypePair & name_and_type,
         size_t from_mark,
         bool seek_to_mark,
-        ISerialization::SubstreamsCache & cache,
+        const ISerialization::SubstreamsCache & cache,
         const ResolvedSubstream & resolved);
 
     MergeTreeReaderStream & getOrAddStream(
@@ -237,22 +237,22 @@ private:
         const SerializationPtr & serialization,
         size_t from_mark,
         bool continue_reading,
-        ISerialization::SubstreamsCache & cache);
+        const ISerialization::SubstreamsCache & cache);
 
     void deserializePrefix(
         const SerializationPtr & serialization,
         const NameAndTypePair & name_and_type,
         size_t from_mark,
         DeserializeBinaryBulkStateMap & deserialize_state_map,
-        ISerialization::SubstreamsCache & cache,
+        const ISerialization::SubstreamsCache & cache,
         ISerialization::SubstreamsDeserializeStatesCache & deserialize_states_cache,
-        ISerialization::StreamCallback prefixes_prefetch_callback);
+        const ISerialization::StreamCallback &prefixes_prefetch_callback);
 
     void deserializePrefixForAllColumns(size_t num_columns, size_t from_mark);
     void deserializePrefixForAllColumnsWithPrefetch(size_t num_columns, size_t from_mark, Priority priority);
 
     using StreamCallbackGetter = std::function<ISerialization::StreamCallback(const NameAndTypePair &)>;
-    void deserializePrefixForAllColumnsImpl(size_t num_columns, size_t from_mark, StreamCallbackGetter prefixes_prefetch_callback_getter);
+    void deserializePrefixForAllColumnsImpl(size_t num_columns, size_t from_mark, const StreamCallbackGetter &prefixes_prefetch_callback_getter);
 
     /// Opens the streams that only the deserialized prefixes list, such as those of dynamic paths and of streams read
     /// through views, before any of them is read, so that their marks load in parallel.
@@ -387,7 +387,7 @@ private:
     /// the entries per column and per stripe, and per granule how many regular columns are cached.
     void lookupColumnsCache(
         size_t first_mark, size_t end_mark, size_t num_columns,
-        std::vector<std::vector<ColumnsCache::MappedPtr>> & entries, std::vector<UInt32> & cached_columns);
+        std::vector<std::vector<ColumnsCache::MappedPtr>> & entries, std::vector<UInt32> & cached_columns) const;
 
     /// Wait for other readers' fills of the block's stripes and claim those it reads whole and will write,
     /// see `ColumnsCache::claimFills`. The block touches the granules [first_mark, end_mark) and reads
@@ -427,10 +427,10 @@ private:
     /// granule `first_mark` - to the regular result columns whose entry covers them. Rows that are
     /// a whole entry of an empty result column are not copied: the entry's column goes to
     /// `shared_columns`.
-    void serveRowsFromColumnsCache(size_t first_mark, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns);
+    void serveRowsFromColumnsCache(size_t first_mark, size_t row_begin, size_t rows, MutableColumns & res_columns, Columns & shared_columns) const;
 
     /// Whether every regular column of the stripe is served from the cache.
-    bool isColumnsCacheStripeServed(size_t stripe);
+    bool isColumnsCacheStripeServed(size_t stripe) const;
 
     void resetAccumulation();
 
