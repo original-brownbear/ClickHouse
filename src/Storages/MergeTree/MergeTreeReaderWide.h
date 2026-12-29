@@ -81,12 +81,13 @@ private:
     class FileStreams
     {
     public:
-
-        /// stream creation runs only when the stream is missing, and with the mutex released: creating a
+        /// Stream creation runs only when the stream is missing, and with the mutex released: creating a
         /// stream schedules its marks load, which blocks when the marks pool queue is full.
-        MergeTreeReaderStream & getOrCreate(const MergeTreeReaderWide &self,
-                                            const ISerialization::SubstreamPath &substream_path,
-                                            const String &stream_name, const NameAndTypePair &name_and_type);
+        MergeTreeReaderStream & getOrCreate(
+            const MergeTreeReaderWide & self,
+            const ISerialization::SubstreamPath & substream_path,
+            const String & stream_name,
+            const NameAndTypePair & name_and_type);
         MergeTreeReaderStream * find(const String & stream_name) const;
         void release(const String & stream_name);
         /// Valid only while no task runs: a running task can `release` streams.
@@ -233,13 +234,13 @@ private:
         DeserializeBinaryBulkStateMap & deserialize_state_map,
         const ISerialization::SubstreamsCache & cache,
         ISerialization::SubstreamsDeserializeStatesCache & deserialize_states_cache,
-        const ISerialization::StreamCallback &prefixes_prefetch_callback);
+        const ISerialization::StreamCallback & prefixes_prefetch_callback);
 
     void deserializePrefixForAllColumns(size_t num_columns, size_t from_mark);
     void deserializePrefixForAllColumnsWithPrefetch(size_t num_columns, size_t from_mark, Priority priority);
 
     using StreamCallbackGetter = std::function<ISerialization::StreamCallback(const NameAndTypePair &)>;
-    void deserializePrefixForAllColumnsImpl(size_t num_columns, size_t from_mark, const StreamCallbackGetter &prefixes_prefetch_callback_getter);
+    void deserializePrefixForAllColumnsImpl(size_t num_columns, size_t from_mark, const StreamCallbackGetter & prefixes_prefetch_callback_getter);
 
     /// Opens the streams that only the deserialized prefixes list, such as those of dynamic paths and of streams read
     /// through views, before any of them is read, so that their marks load in parallel.
