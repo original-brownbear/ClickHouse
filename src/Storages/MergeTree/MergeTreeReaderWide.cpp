@@ -1395,7 +1395,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const Merg
             if (self.read_without_marks)
             {
                 auto stream = std::make_unique<MergeTreeReaderStreamSingleColumnWholePart>(
-                    self.data_part_info_for_read->getDataPartStorage(), stream_key, DATA_FILE_EXTENSION,
+                    self.data_part_info_for_read->getDataPartStorage(), stream_name, DATA_FILE_EXTENSION,
                     num_marks_in_part, self.all_mark_ranges, stream_settings,
                     self.uncompressed_cache, data_file_size,
                     std::move(marks_loader), self.profile_callback, self.clock_type,
@@ -1405,7 +1405,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const Merg
             }
 
             auto stream = std::make_unique<MergeTreeReaderStreamSingleColumn>(
-                self.data_part_info_for_read->getDataPartStorage(), stream_key, DATA_FILE_EXTENSION,
+                self.data_part_info_for_read->getDataPartStorage(), stream_name, DATA_FILE_EXTENSION,
                 view_marks_count, self.all_mark_ranges, stream_settings,
                 self.uncompressed_cache, data_file_size,
                 marks_loader, self.profile_callback, self.clock_type,
@@ -1421,7 +1421,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const Merg
         auto marks_loader = std::make_shared<MergeTreeMarksLoader>(
             self.data_part_info_for_read,
             self.mark_cache,
-            self.data_part_info_for_read->getIndexGranularityInfo().getMarksFilePath(stream_key),
+            self.data_part_info_for_read->getIndexGranularityInfo().getMarksFilePath(stream_name),
             num_marks_in_part,
             self.data_part_info_for_read->getIndexGranularityInfo(),
             self.settings.save_marks_in_cache,
@@ -1433,7 +1433,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const Merg
         auto create_stream = [&]<typename Stream>()
         {
             auto stream = std::make_unique<Stream>(
-                self.data_part_info_for_read->getDataPartStorage(), stream_key, DATA_FILE_EXTENSION,
+                self.data_part_info_for_read->getDataPartStorage(), stream_name, DATA_FILE_EXTENSION,
                 num_marks_in_part, self.all_mark_ranges, stream_settings,
                 self.uncompressed_cache, data_file_size,
                 std::move(marks_loader), self.profile_callback, self.clock_type);
