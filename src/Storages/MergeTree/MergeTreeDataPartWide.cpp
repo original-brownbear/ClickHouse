@@ -416,7 +416,6 @@ void MergeTreeDataPartWide::loadIndexGranularityImpl(
         while (!marks_reader->eof())
         {
             MarkInCompressedFile mark{};
-            size_t granularity = 0;
 
             readBinaryLittleEndian(mark.offset_in_compressed_file, *marks_reader);
             readBinaryLittleEndian(mark.offset_in_decompressed_block, *marks_reader);
@@ -424,6 +423,7 @@ void MergeTreeDataPartWide::loadIndexGranularityImpl(
 
             if (index_granularity_info_.mark_type.adaptive)
             {
+                size_t granularity = 0;
                 readBinaryLittleEndian(granularity, *marks_reader);
                 index_granularity_ptr->appendMark(granularity);
             }

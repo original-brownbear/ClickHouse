@@ -46,9 +46,6 @@ using GetTemporaryDataScope = std::function<TemporaryDataOnDiskScopePtr(const Te
 class ProtobufReader;
 class ProtobufWriter;
 
-class IDataType;
-
-class ISerialization;
 using SerializationPtr = std::shared_ptr<const ISerialization>;
 using SerializationUniquePtr = std::unique_ptr<const ISerialization>;
 
