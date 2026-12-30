@@ -1,4 +1,0 @@
-cache off	1	11175000
-reads only, not in the cache	1	11175000
-writes only	66	11175000
-reads only, in the cache	66	11175000
